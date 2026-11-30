@@ -75,7 +75,18 @@ The 30 tuning questions turned out to be easier than new ones: their wording sit
 | Hybrid | 60% | 80% | 90% | 0.706 |
 | **Hybrid + reranker** | **65%** | **85%** | **95%** | **0.756** |
 
-Each step still helps, so the changes were not overfitted to the tuning set, but the absolute numbers are 12 to 15 points lower. The misses are student wording with no shared words: "How do I turn in my stories?" (the notes say "submitted as a Google Doc"), "Can I wrap up my piece with my own take?" ("Never end a story with your own opinion"), "Should I write 12 p.m. for lunchtime events?" ("use noon"). Query rewriting is the next thing to try. The similarity threshold fails here: off-topic questions score up to 0.69 ("What year was the AP Stylebook first published?"), so refusals must come from the model, not from a cutoff.
+Each step still helps, so the changes were not overfitted to the tuning set, but the absolute numbers are 12 to 15 points lower. The misses are student wording with no shared words: "How do I turn in my stories?" (the notes say "submitted as a Google Doc"), "Can I wrap up my piece with my own take?" ("Never end a story with your own opinion"), "Should I write 12 p.m. for lunchtime events?" ("use noon"). The similarity threshold fails here: off-topic questions score up to 0.69 ("What year was the AP Stylebook first published?"), so refusals must come from the model, not from a cutoff.
+
+### Query rewriting (tried; off by default)
+
+`--rewrite` (or `QUERY_REWRITE=1` in the app) asks the chat model for 3 rephrasings of the question in the formal words course materials use, runs hybrid search for each, merges the lists by reciprocal rank fusion, and reranks the top 10 against the student's original question. The prompt was written once and measured once on each set, with no tuning against the held-out questions.
+
+| Hybrid + reranker | Tuning hit@3 / MRR | Held-out hit@1 / hit@3 / hit@5 / MRR | Median search |
+|---|---|---|---|
+| Without rewriting | 100% / 0.900 | 65% / 85% / 95% / 0.756 | 0.1 s |
+| With rewriting | 100% / 0.917 | 65% / 80% / 90% / 0.737 | 1.3 s |
+
+It made held-out retrieval worse and added a model call, about 1.2 s, before every answer, so it stays off and the answer eval was not run. The rewrites show why: the model does not know the course, so "How do I turn in my stories?" became "submission requirements for creative writing assignments" and "manuscript submissions", and "Two people told me different numbers" became questions about word count. The rewrites pull in passages that match their own guesses. Better candidates: give the rewriter the course's own terms (a glossary or the document titles), or add the missing synonyms to the notes' keyword index.
 
 ## Answer quality
 

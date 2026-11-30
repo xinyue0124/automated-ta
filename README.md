@@ -266,6 +266,7 @@ Results (Nov 2026, chunks of 1000/200 characters, top 3 sent to the model; answe
 |---|---|
 | Retrieval hit@3 / hit@1 / MRR (hybrid + reranker) | 100% / 80% / 0.900 (hybrid: 97% / 70% / 0.828; vector only: 87% / 73% / 0.826) |
 | Held-out set (20 questions never used for tuning): hit@3, answered and correct | 85% (vector only 75%); 15–17 of 20, the misses being retrieval misses |
+| Query rewriting by the model before search (tried, off) | held-out hit@3 85% → 80%, +1.2 s per answer |
 | Off-topic questions below similarity threshold 0.22 | 100% (and 3% of course questions) |
 | Answer groundedness (0–2 rubric, as %) | 100% (83–85% before the notes-only prompt) |
 | Off-topic refusal rate | 100% (60–80% before the notes-only prompt) |

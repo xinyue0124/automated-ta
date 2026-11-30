@@ -31,13 +31,15 @@ const { values: opts } = parseArgs({
     json: { type: 'string' },
     'retrieval-only': { type: 'boolean', default: false },
     retrieval: { type: 'string', default: process.env.RETRIEVAL_MODE || 'rerank' }, // or 'hybrid', 'vector'
-    questions: { type: 'string', default: 'questions.json' } // heldout.json: never used for tuning
+    questions: { type: 'string', default: 'questions.json' }, // heldout.json: never used for tuning
+    rewrite: { type: 'boolean', default: process.env.QUERY_REWRITE === '1' } // needs a model key
   }
 });
 const chunkSize = Number(opts['chunk-size']);
 const overlap = Number(opts.overlap);
 const threshold = Number(opts.threshold);
 const mode = opts.retrieval;
+const rewrite = opts.rewrite;
 
 // On a small table Postgres scans it directly. With many rows it uses indexes instead.
 // --force-index disables sequential scans so the eval measures that larger-table plan.
@@ -89,7 +91,7 @@ try {
   const latencies = [];
   for (const item of inScope) {
     const t0 = performance.now();
-    const hits = await searchRelevantChunks(item.q, user.id, K, { mode });
+    const hits = await searchRelevantChunks(item.q, user.id, K, { mode, rewrite });
     latencies.push(performance.now() - t0);
     const rank = hits.findIndex((h) => h.content.includes(item.evidence)) + 1; // 0 = not in top K
     results.push({ ...item, rank, retrieved: hits.length, top1: maxSimilarity(hits) });
@@ -98,7 +100,7 @@ try {
   // Out-of-scope questions: the best similarity should be low enough to say "not in your materials"
   const offTopic = [];
   for (const q of outOfScope) {
-    const hits = await searchRelevantChunks(q, user.id, K, { mode });
+    const hits = await searchRelevantChunks(q, user.id, K, { mode, rewrite });
     offTopic.push({ q, top1: maxSimilarity(hits) });
   }
 
@@ -111,13 +113,13 @@ try {
   const medianMs = latencies.sort((a, b) => a - b)[Math.floor(latencies.length / 2)];
 
   const summary = {
-    config: { retrieval: mode, chunkSize, overlap, k: K, threshold, chunks: chunkCount, otherTenants: tenants, forceIndex: opts['force-index'] },
+    config: { retrieval: mode, rewrite, chunkSize, overlap, k: K, threshold, chunks: chunkCount, otherTenants: tenants, forceIndex: opts['force-index'] },
     retrieval: { 'hit@1': hitAt(1), 'hit@3': hitAt(3), [`hit@${K}`]: hitAt(K), mrr, questionsWithFewerThanKResults: short, medianSearchMs: Math.round(medianMs) },
     outOfScope: { refusedAtThreshold: refused, inScopeWronglyRefused: falseRefusals }
   };
 
   const pct = (x) => `${(x * 100).toFixed(0)}%`;
-  console.log(`\n${mode} retrieval, chunk ${chunkSize}/${overlap}, ${chunkCount} chunks, ${n} questions, k=${K}${tenants ? `, ${tenants} other tenants` : ''}${opts['force-index'] ? ', vector index forced' : ''}`);
+  console.log(`\n${mode} retrieval${rewrite ? ' + query rewrite' : ''}, chunk ${chunkSize}/${overlap}, ${chunkCount} chunks, ${n} questions, k=${K}${tenants ? `, ${tenants} other tenants` : ''}${opts['force-index'] ? ', vector index forced' : ''}`);
   console.log(`hit@1 ${pct(hitAt(1))}  hit@3 ${pct(hitAt(3))}  hit@${K} ${pct(hitAt(K))}  MRR ${mrr.toFixed(3)}  median search ${medianMs.toFixed(0)} ms`);
   if (short) console.log(`warning: ${short} searches returned fewer than ${K} chunks`);
   console.log(`threshold ${threshold}: refuses ${pct(refused)} of off-topic questions, wrongly refuses ${pct(falseRefusals)} of course questions`);
@@ -135,7 +137,7 @@ try {
     // no model calls
   } else if (process.env.OPENAI_API_KEY) {
     const { evalAnswers, printAnswers } = await import('./answers.js');
-    answers = await evalAnswers(user.id, inScope, outOfScope, mode);
+    answers = await evalAnswers(user.id, inScope, outOfScope, mode, rewrite);
     printAnswers(answers);
   } else {
     console.log('\nanswers: skipped (set OPENAI_API_KEY to score groundedness and refusals)');

@@ -54,9 +54,9 @@ ${answer}`;
 
 // A failed API call (timeout, rate limit) is recorded and left out of the scores, so one slow
 // request does not lose the whole run; the summary reports how many failed.
-async function answerAndGrade(userId, q, reference, mode) {
+async function answerAndGrade(userId, q, reference, mode, rewrite) {
   try {
-    const chunks = await searchRelevantChunks(q, userId, TOP_K, { mode });
+    const chunks = await searchRelevantChunks(q, userId, TOP_K, { mode, rewrite });
     const { content: answer } = await completeChat(buildMessages(q, chunks));
     const verdict = await grade({ q, notes: chunks.map((c) => c.content), reference, answer });
     return { q, reference, answer, ...verdict };
@@ -77,10 +77,10 @@ async function mapLimit(items, limit, fn) {
   return out;
 }
 
-export async function evalAnswers(userId, inScope, outOfScope, mode = 'hybrid') {
+export async function evalAnswers(userId, inScope, outOfScope, mode = 'rerank', rewrite = false) {
   // The reference for a course question is the passage that answers it, quoted from the corpus.
-  const courseAll = await mapLimit(inScope, CONCURRENCY, (item) => answerAndGrade(userId, item.q, item.evidence, mode));
-  const offTopicAll = await mapLimit(outOfScope, CONCURRENCY, (q) => answerAndGrade(userId, q, 'NOT IN MATERIALS', mode));
+  const courseAll = await mapLimit(inScope, CONCURRENCY, (item) => answerAndGrade(userId, item.q, item.evidence, mode, rewrite));
+  const offTopicAll = await mapLimit(outOfScope, CONCURRENCY, (q) => answerAndGrade(userId, q, 'NOT IN MATERIALS', mode, rewrite));
   const failed = [...courseAll, ...offTopicAll].filter((r) => r.error);
   const course = courseAll.filter((r) => !r.error);
   const offTopic = offTopicAll.filter((r) => !r.error);

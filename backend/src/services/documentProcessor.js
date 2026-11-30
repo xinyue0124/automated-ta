@@ -6,6 +6,7 @@ import { PDFParse } from 'pdf-parse';
 import pool from '../config/database.js';
 import { createEmbedding } from './embeddingService.js';
 import { rerankScores } from './rerankService.js';
+import { rewriteQuery } from './queryRewrite.js';
 
 const XML_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
 
@@ -139,15 +140,57 @@ const RRF_K = 60;
 const RERANK_CANDIDATES = 10;
 
 // timings, if given, receives embedMs and searchMs (and rerankMs in rerank mode).
+// One hybrid search: vector and keyword rankings merged with reciprocal rank fusion, top n.
+async function hybridSearch(text, embedding, userId, n) {
+  // plainto_tsquery ANDs every word, which almost never matches a whole question;
+  // OR the stemmed words instead and let ts_rank prefer chunks that match more of them.
+  const result = await pool.query(
+    `WITH q AS (
+       SELECT replace(plainto_tsquery('english', $4)::text, ' & ', ' | ')::tsquery AS tsq
+     ),
+     vec AS (
+       SELECT id, row_number() OVER (ORDER BY embedding <=> $1::vector, id) AS rank
+       FROM document_chunks
+       WHERE user_id = $2
+       ORDER BY embedding <=> $1::vector, id
+       LIMIT $5
+     ),
+     kw AS (
+       SELECT id, row_number() OVER (ORDER BY ts_rank(content_tsv, q.tsq) DESC, id) AS rank
+       FROM document_chunks, q
+       WHERE user_id = $2 AND content_tsv @@ q.tsq
+       ORDER BY ts_rank(content_tsv, q.tsq) DESC, id
+       LIMIT $5
+     ),
+     fused AS (
+       SELECT id, sum(1.0 / ($6 + rank)) AS score
+       FROM (SELECT * FROM vec UNION ALL SELECT * FROM kw) ranked
+       GROUP BY id
+     )
+     SELECT c.id, c.content, 1 - (c.embedding <=> $1::vector) AS similarity
+     FROM fused JOIN document_chunks c USING (id)
+     ORDER BY fused.score DESC, c.id
+     LIMIT $3`,
+    [embedding, userId, n, text, CANDIDATES, RRF_K]
+  );
+  return result.rows;
+}
+
 // RETRIEVAL_MODE picks the default: rerank (unset), hybrid or vector.
-export async function searchRelevantChunks(query, userId, limit = 5, { mode = process.env.RETRIEVAL_MODE || 'rerank', timings } = {}) {
+// rewrite (QUERY_REWRITE=1 by default) also searches model-written phrasings of the question
+// (queryRewrite.js) and merges all lists with reciprocal rank fusion before reranking.
+export async function searchRelevantChunks(query, userId, limit = 5, {
+  mode = process.env.RETRIEVAL_MODE || 'rerank',
+  rewrite = process.env.QUERY_REWRITE === '1',
+  timings
+} = {}) {
   try {
     const t0 = performance.now();
     const queryEmbedding = JSON.stringify(await createEmbedding(query));
     const t1 = performance.now();
     if (timings) timings.embedMs = t1 - t0;
     const done = (rows) => {
-      if (timings) timings.searchMs = performance.now() - t1;
+      if (timings) timings.searchMs = performance.now() - t1 - (timings.rewriteMs ?? 0);
       return rows;
     };
 
@@ -163,43 +206,31 @@ export async function searchRelevantChunks(query, userId, limit = 5, { mode = pr
       return done(result.rows);
     }
 
-    // plainto_tsquery ANDs every word, which almost never matches a whole question;
-    // OR the stemmed words instead and let ts_rank prefer chunks that match more of them.
-    const result = await pool.query(
-      `WITH q AS (
-         SELECT replace(plainto_tsquery('english', $4)::text, ' & ', ' | ')::tsquery AS tsq
-       ),
-       vec AS (
-         SELECT id, row_number() OVER (ORDER BY embedding <=> $1::vector, id) AS rank
-         FROM document_chunks
-         WHERE user_id = $2
-         ORDER BY embedding <=> $1::vector, id
-         LIMIT $5
-       ),
-       kw AS (
-         SELECT id, row_number() OVER (ORDER BY ts_rank(content_tsv, q.tsq) DESC, id) AS rank
-         FROM document_chunks, q
-         WHERE user_id = $2 AND content_tsv @@ q.tsq
-         ORDER BY ts_rank(content_tsv, q.tsq) DESC, id
-         LIMIT $5
-       ),
-       fused AS (
-         SELECT id, sum(1.0 / ($6 + rank)) AS score
-         FROM (SELECT * FROM vec UNION ALL SELECT * FROM kw) ranked
-         GROUP BY id
-       )
-       SELECT c.content, 1 - (c.embedding <=> $1::vector) AS similarity
-       FROM fused JOIN document_chunks c USING (id)
-       ORDER BY fused.score DESC, c.id
-       LIMIT $3`,
-      [queryEmbedding, userId, mode === 'rerank' ? RERANK_CANDIDATES : limit, query, CANDIDATES, RRF_K]
-    );
-    if (mode !== 'rerank') return done(result.rows);
+    const n = mode === 'rerank' ? RERANK_CANDIDATES : limit;
+    let rows = await hybridSearch(query, queryEmbedding, userId, n);
+    if (rewrite) {
+      const tr = performance.now();
+      const phrasings = await rewriteQuery(query);
+      if (timings) timings.rewriteMs = performance.now() - tr;
+      const lists = [rows];
+      for (const p of phrasings) lists.push(await hybridSearch(p, JSON.stringify(await createEmbedding(p)), userId, n));
+      const fused = new Map();
+      for (const list of lists) {
+        list.forEach((row, i) => {
+          const entry = fused.get(row.id) ?? { row, score: 0 };
+          entry.score += 1 / (RRF_K + i + 1);
+          fused.set(row.id, entry);
+        });
+      }
+      rows = [...fused.values()].sort((a, b) => b.score - a.score).slice(0, n).map((e) => e.row);
+    }
+    if (mode !== 'rerank') return done(rows);
 
-    const rows = done(result.rows);
+    done(rows);
     const t2 = performance.now();
     let scores;
     try {
+      // Rerank against the student's own question, not the rewrites
       scores = await rerankScores(query, rows.map((r) => r.content));
     } catch (error) {
       console.error('Rerank failed, using hybrid order:', error);
