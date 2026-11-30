@@ -2,11 +2,11 @@
 // then have a judge model score the answer against a fixed rubric. Needs OPENAI_API_KEY (any
 // OpenAI-compatible API via OPENAI_BASE_URL and AI_MODEL; JUDGE_MODEL defaults to AI_MODEL).
 import OpenAI from 'openai';
-import { buildMessages, completeChat, AI_MODEL } from '../src/services/aiService.js';
+import { buildMessages, completeChat, AI_MODEL, CONTEXT_NOTES } from '../src/services/aiService.js';
 import { searchRelevantChunks } from '../src/services/documentProcessor.js';
 
 export const JUDGE_MODEL = process.env.JUDGE_MODEL || AI_MODEL;
-const TOP_K = 3; // what the app sends the model
+const TOP_K = CONTEXT_NOTES; // what the app sends the model
 const CONCURRENCY = 4;
 
 const RUBRIC = `You grade answers from a teaching assistant that must answer from a student's course notes.

@@ -22,7 +22,7 @@ The first run downloads the embedding model (about 90 MB) into `backend/models/`
 
 ## Metrics
 
-- **hit@k**: share of questions where a chunk containing the answer passage is in the top k results. The app sends the top 3 to the model, so hit@3 is the number that matters.
+- **hit@k**: share of questions where a chunk containing the answer passage is in the top k results. The app sends the top 5 to the model (`CONTEXT_NOTES`; 3 until Nov 30), so hit@5 is the number that matters now; the tables below report hit@3 because the earlier work used 3.
 - **MRR**: mean of 1 / rank of the first correct chunk; rewards ranking the answer first.
 - **Off-topic refusal**: share of off-topic questions whose best match falls below the similarity threshold, and share of course questions wrongly below it.
 
@@ -88,9 +88,20 @@ Each step still helps, so the changes were not overfitted to the tuning set, but
 
 It made held-out retrieval worse and added a model call, about 1.2 s, before every answer, so it stays off and the answer eval was not run. The rewrites show why: the model does not know the course, so "How do I turn in my stories?" became "submission requirements for creative writing assignments" and "manuscript submissions", and "Two people told me different numbers" became questions about word count. The rewrites pull in passages that match their own guesses. Better candidates: give the rewriter the course's own terms (a glossary or the document titles), or add the missing synonyms to the notes' keyword index.
 
+### Top 5 notes instead of 3 (Nov 30)
+
+Held-out hit@5 is 95% against hit@3 85%, so the model was missing passages that search had found. Sending 5 notes instead of 3, with the reranker and the same prompt (3 runs each, both settings run side by side):
+
+| Notes sent | Tuning set answered and correct | Held-out answered and correct | Confidently wrong | Prompt tokens | Latency p50 / first text p50 (1 user) |
+|---|---|---|---|---|---|
+| 3 | 30, 30, 30 of 30 | 17, 17, 17 of 20 | 0 | 755 | 1.23 s / 0.89 s |
+| **5 (default)** | 30, 30, 30 of 30 | 18, 19, 18 of 20 | 0 | 1,139 | 1.25 s / 1.01 s |
+
+5 notes answer "Can I wrap up my piece with my own take?" and "Should I write 12 p.m. for lunchtime events?" in every run; their passages rank 4th and 5th. The cost: in 2 of 3 runs the model refused "Two people told me different numbers. Should I go with something in the middle?", whose note says "Do not split the difference", although it was among the 5. More notes dilute the one that matters. Cost per answer stays about $0.0001 because the repeated notes hit DeepSeek's prompt cache; latency differences are within run-to-run noise. "How do I turn in my stories?" is still missed: its passage is outside the top 5. The held-out set has now informed one setting, so it is less blind than before.
+
 ## Answer quality
 
-`answers.js` sends each of the 40 questions through the app's own prompt (`buildMessages` in `aiService.js`, top 3 retrieved notes, temperature 0.7), then a judge model (`JUDGE_MODEL`, default the same model, temperature 0) grades the answer against the notes it was given and the reference passage from `questions.json`:
+`answers.js` sends each of the 40 questions through the app's own prompt (`buildMessages` in `aiService.js`, top `CONTEXT_NOTES` retrieved notes, temperature 0.7), then a judge model (`JUDGE_MODEL`, default the same model, temperature 0) grades the answer against the notes it was given and the reference passage from `questions.json`:
 
 - **groundedness** (0, 1, 2): 2 = every claim is in the notes; 1 = main claim supported, extra unsupported detail; 0 = main claim not in the notes or contradicts them. Reported as the mean over course questions (0–100%) and the share scored 2.
 - **correct**: the answer agrees with the reference passage.

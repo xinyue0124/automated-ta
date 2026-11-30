@@ -9,6 +9,10 @@ dotenv.config();
 // Any OpenAI-compatible API: set OPENAI_BASE_URL (read by the SDK) and AI_MODEL, e.g. DeepSeek.
 export const AI_MODEL = process.env.AI_MODEL || 'gpt-4';
 
+// How many retrieved notes the model sees with each question. 5 answered more held-out
+// questions than 3 at the same latency (eval README).
+export const CONTEXT_NOTES = Number(process.env.CONTEXT_NOTES || 5);
+
 // A model call that takes longer than this is cut off: the SDK's default is 10 minutes plus
 // 2 retries, and a load test caught one stalled stream that held a student's request for 15.
 const MODEL_TIMEOUT_MS = Number(process.env.MODEL_TIMEOUT_MS || 30000);
@@ -93,7 +97,7 @@ export async function generateAIResponse(userMessage, userId, sessionId, { exclu
     const start = performance.now();
     const stats = {};
     // Search for relevant context from user's notes
-    const relevantChunks = await searchRelevantChunks(userMessage, userId, 3, { timings: stats });
+    const relevantChunks = await searchRelevantChunks(userMessage, userId, CONTEXT_NOTES, { timings: stats });
 
     if (!openai) {
       // Mock response when OpenAI is not configured
