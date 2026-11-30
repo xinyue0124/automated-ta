@@ -81,6 +81,45 @@ test("a user cannot read or write another user's chat session", async () => {
   assert.equal(stillThere.status, 200);
 });
 
+test('streamed answers arrive as server-sent events and are saved', async () => {
+  const alice = await signUp('sse-alice');
+  const bob = await signUp('sse-bob');
+  const created = await request(app)
+    .post('/api/chat/sessions')
+    .set('Authorization', `Bearer ${alice}`)
+    .send({});
+  const sessionId = created.body.session.id;
+
+  const res = await request(app)
+    .post(`/api/chat/sessions/${sessionId}/messages/stream`)
+    .set('Authorization', `Bearer ${alice}`)
+    .send({ content: 'What is a nut graf?' })
+    .buffer(true)
+    .parse((r, cb) => { let body = ''; r.on('data', (c) => { body += c; }); r.on('end', () => cb(null, body)); });
+  assert.equal(res.status, 200);
+  assert.match(res.headers['content-type'], /text\/event-stream/);
+  const events = res.body.trim().split('\n\n').map((block) => {
+    const [, event] = block.match(/^event: (\w+)/m);
+    const [, data] = block.match(/^data: (.*)$/m);
+    return { event, data: JSON.parse(data) };
+  });
+  assert.deepEqual([events[0].event, events.at(-1).event], ['user', 'done']);
+  const streamed = events.filter((e) => e.event === 'delta').map((e) => e.data.text).join('');
+  assert.ok(streamed.length > 0);
+  assert.equal(events.at(-1).data.aiMessage.content, streamed);
+
+  const saved = await request(app)
+    .get(`/api/chat/sessions/${sessionId}/messages`)
+    .set('Authorization', `Bearer ${alice}`);
+  assert.deepEqual(saved.body.messages.map((m) => m.role), ['user', 'assistant']);
+
+  const other = await request(app)
+    .post(`/api/chat/sessions/${sessionId}/messages/stream`)
+    .set('Authorization', `Bearer ${bob}`)
+    .send({ content: 'hello' });
+  assert.equal(other.status, 404);
+});
+
 test('chat rejects an empty or whitespace-only message', async () => {
   const token = await signUp('carol');
   const created = await request(app)

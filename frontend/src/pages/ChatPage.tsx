@@ -1,7 +1,7 @@
 import { useEffect, useState, useRef } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { Send, Upload, ArrowLeft, Paperclip, Plus, MessageSquare, Trash2 } from 'lucide-react'
-import api from '../lib/api'
+import api, { streamMessage } from '../lib/api'
 import FileUploadModal from '../components/FileUploadModal'
 
 interface Message {
@@ -107,27 +107,32 @@ export default function ChatPage() {
 
   const sendMessage = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!input.trim() || isLoading) return
+    if (!input.trim() || isLoading || !sessionId) return
 
     const userMessage = input.trim()
     setInput('')
     setIsLoading(true)
 
-    try {
-      const response = await api.post(`/chat/sessions/${sessionId}/messages`, {
-        content: userMessage
-      })
+    // Show the question and an empty answer right away; the answer fills in as text streams.
+    // Negative ids mark these placeholders until the server sends the saved messages.
+    const now = new Date().toISOString()
+    const pendingUser: Message = { id: -1, role: 'user', content: userMessage, createdAt: now }
+    const pendingAnswer: Message = { id: -2, role: 'assistant', content: '', createdAt: now }
+    setMessages((prev) => [...prev, pendingUser, pendingAnswer])
+    const replace = (id: number, update: (m: Message) => Message) =>
+      setMessages((prev) => prev.map((m) => (m.id === id ? update(m) : m)))
 
-      setMessages([
-        ...messages,
-        response.data.userMessage,
-        response.data.aiMessage
-      ])
-      
+    try {
+      await streamMessage<Message>(sessionId, userMessage, {
+        onUser: (saved) => replace(-1, () => saved),
+        onDelta: (text) => replace(-2, (m) => ({ ...m, content: m.content + text })),
+        onDone: (saved) => replace(-2, () => saved)
+      })
       // Refresh sessions to update the current session's timestamp
       loadSessions()
     } catch (error) {
       console.error('Error sending message:', error)
+      replace(-2, (m) => ({ ...m, content: m.content || 'Sorry, something went wrong. Please try again.' }))
     } finally {
       setIsLoading(false)
     }
@@ -245,7 +250,7 @@ export default function ChatPage() {
                 </div>
               ) : (
                 <div className="space-y-6">
-                  {messages.map((message) => (
+                  {messages.filter((m) => m.content).map((message) => (
                     <div
                       key={message.id}
                       className={`flex ${message.role === 'user' ? 'justify-end' : 'justify-start'}`}
@@ -271,7 +276,7 @@ export default function ChatPage() {
                       </div>
                     </div>
                   ))}
-                  {isLoading && (
+                  {isLoading && !messages.some((m) => m.id === -2 && m.content) && (
                     <div className="flex justify-start">
                       <div className="bg-white text-gray-900 shadow-sm border border-gray-200 rounded-2xl px-6 py-4">
                         <div className="flex space-x-2">

@@ -193,6 +193,7 @@ Open your browser and navigate to:
 - `GET /api/chat/sessions` - Get user's sessions
 - `GET /api/chat/sessions/:id/messages` - Get messages
 - `POST /api/chat/sessions/:id/messages` - Send message
+- `POST /api/chat/sessions/:id/messages/stream` - Send message, stream the answer (Server-Sent Events)
 - `DELETE /api/chat/sessions/:id` - Delete session
 
 ### User
@@ -277,7 +278,7 @@ Every chat answer records time per stage (query embedding, search, history, mode
 
 `npm run loadtest` (in `backend/`, same `DATABASE_URL`) starts the app, ingests the eval course notes for one student, and sends chat messages through the HTTP API with 1, 5, 10 and 20 in flight (`--concurrency 1,10,50 --requests 200` to change). Each message goes to a new session, so every prompt has the same shape. Without `OPENAI_API_KEY` the app gives its demo reply, which measures everything except the model; CI runs that version on every push.
 
-With the model (Nov 2026, DeepSeek: `AI_MODEL=deepseek-chat`, which the API reports as `deepseek-flash`; this Mac, PGlite database):
+Without streaming, with the model (Nov 2026, DeepSeek: `AI_MODEL=deepseek-chat`, which the API reports as `deepseek-flash`; this Mac, PGlite database):
 
 | Concurrent | Requests | Errors | req/s | p50 | p95 | Search (embed + query) | Model call | Prompt / output tokens | Cost per answer |
 |---|---|---|---|---|---|---|---|---|---|
@@ -296,12 +297,21 @@ Without the model (demo reply), app and database only:
 | 50 | GitHub Actions runner, Postgres 16 | 136 | 354 ms | 759 ms | 63 ms |
 | 50 | This Mac, PGlite | 485 | 98 ms | 117 ms | 31 ms |
 
+Streaming (`POST /api/chat/sessions/:id/messages/stream`, used by the chat page) sends the answer as Server-Sent Events while the model writes it. Same setup, 50 requests per level (`npm run loadtest -- --stream`):
+
+| Concurrent | Full answer p50 / p95, not streamed | First text p50 / p95, streamed | Full answer p50 / p95, streamed |
+|---|---|---|---|
+| 1 | 1.07 s / 1.53 s | **0.76 s / 1.07 s** | 1.05 s / 1.39 s |
+| 10 | 1.11 s / 1.81 s | **0.81 s / 1.08 s** | 1.16 s / 1.48 s |
+| 50 | 1.25 s / 1.71 s | **1.13 s / 1.27 s** | 1.46 s / 1.75 s |
+
 Findings:
 
 1. **The model is almost all of the latency and all of the cost.** Retrieval takes 5–25 ms of a 1.2–1.4 s answer, so speeding up search would not change what students feel; streaming the answer, a faster model, or a shorter prompt would. The prompt is about 736 tokens, mostly the 3 retrieved notes, so the notes' length sets the cost.
-2. **Latency stays flat from 1 to 50 concurrent students.** p95 stays between 1.57 and 1.76 s with no errors, because each request mostly waits on the model API.
-3. **Without the model, a small CI machine serves about 140 requests per second**, and past 10 concurrent requests extra load turns into queueing (p95 759 ms at 50). Where that queue forms (the 10-connection Postgres pool, or the embedding model on the CPU) is not measured yet.
-4. **The question was sent to the model twice.** The route saved the question and then loaded the session history, which already contained it. Fixed: prompt tokens 747 → 736 per answer.
+2. **Streaming saves about 0.3 s, not more, because the answers are short.** Students see the first words at p50 0.76 s instead of the full answer at 1.07 s (1 user). Answers average about 50 tokens, so most of the wait is the model's time to its first token, about 0.75 s, which streaming cannot remove. Longer answers would gain more.
+3. **Latency stays flat from 1 to 50 concurrent students.** p95 stays between 1.57 and 1.76 s with no errors, because each request mostly waits on the model API.
+4. **Without the model, a small CI machine serves about 140 requests per second**, and past 10 concurrent requests extra load turns into queueing (p95 759 ms at 50). Where that queue forms (the 10-connection Postgres pool, or the embedding model on the CPU) is not measured yet.
+5. **The question was sent to the model twice.** The route saved the question and then loaded the session history, which already contained it. Fixed: prompt tokens 747 → 736 per answer.
 
 ### Building for Production
 

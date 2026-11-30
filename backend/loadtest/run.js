@@ -1,6 +1,6 @@
 // Load test: concurrent students asking questions through the real HTTP API.
 //
-//   DATABASE_URL=... npm run loadtest -- [--concurrency 1,5,10,20] [--requests 40]
+//   DATABASE_URL=... npm run loadtest -- [--concurrency 1,5,10,20] [--requests 40] [--stream]
 //
 // Starts the app in this process, signs up one student, ingests the eval corpus as their notes,
 // then for each concurrency level sends --requests chat messages (each in a fresh session, so
@@ -30,7 +30,8 @@ const PRICES = {
 const { values: opts } = parseArgs({
   options: {
     concurrency: { type: 'string', default: '1,5,10,20' },
-    requests: { type: 'string', default: '40' }
+    requests: { type: 'string', default: '40' },
+    stream: { type: 'boolean', default: false } // use the streaming endpoint; adds time to first text
   }
 });
 const levels = opts.concurrency.split(',').map(Number);
@@ -39,6 +40,34 @@ const perLevel = Number(opts.requests);
 await pool.query(await readFile(new URL('../db/init.sql', import.meta.url), 'utf8'));
 const server = createApp({ authRateLimitMax: 1e6 }).listen(0);
 const base = `http://127.0.0.1:${server.address().port}/api`;
+
+// Streaming endpoint: read server-sent events and return when the first piece of answer text
+// arrived (ms after start) and when the stream ended with the saved answer.
+async function streamMessage(path, token, body, start) {
+  const res = await fetch(base + path, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+    body: JSON.stringify(body)
+  });
+  if (!res.ok) throw new Error(`${path}: ${res.status}`);
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let firstText;
+  let done = false;
+  for await (const chunk of res.body) {
+    buffer += decoder.decode(chunk, { stream: true });
+    let end;
+    while ((end = buffer.indexOf('\n\n')) >= 0) {
+      const event = buffer.slice(0, end).match(/^event: (\w+)/m)?.[1];
+      buffer = buffer.slice(end + 2);
+      if (event === 'delta') firstText ??= performance.now() - start;
+      if (event === 'error') throw new Error('stream error');
+      if (event === 'done') done = true;
+    }
+  }
+  if (!done) throw new Error('stream ended without done');
+  return firstText;
+}
 
 async function api(path, token, body) {
   const res = await fetch(base + path, {
@@ -79,6 +108,7 @@ try {
     for (let i = 0; i < perLevel; i++) sessions.push((await api('/chat/sessions', token, {})).session.id);
     stats.length = 0;
     const latencies = [];
+    const firstText = [];
     let errors = 0;
     let next = 0;
     const t0 = performance.now();
@@ -87,7 +117,9 @@ try {
         const i = next++;
         const start = performance.now();
         try {
-          await api(`/chat/sessions/${sessions[i]}/messages`, token, { content: inScope[i % inScope.length].q });
+          const body = { content: inScope[i % inScope.length].q };
+          if (opts.stream) firstText.push(await streamMessage(`/chat/sessions/${sessions[i]}/messages/stream`, token, body, start));
+          else await api(`/chat/sessions/${sessions[i]}/messages`, token, body);
           latencies.push(performance.now() - start);
         } catch {
           errors++;
@@ -108,6 +140,7 @@ try {
       'req/s': (latencies.length / seconds).toFixed(1),
       'p50 ms': Math.round(pct(latencies, 50)),
       'p95 ms': Math.round(pct(latencies, 95)),
+      ...(opts.stream && { 'first text p50': Math.round(pct(firstText, 50)), 'first text p95': Math.round(pct(firstText, 95)) }),
       'embed ms': Math.round(mean(field('embedMs'))),
       'search ms': Math.round(mean(field('searchMs'))),
       'llm ms': fmt(mean(field('llmMs'))),
@@ -117,7 +150,7 @@ try {
     });
   }
 
-  console.log(`\nmodel: ${stats[0]?.model}, ${perLevel} requests per level, each in a new session`);
+  console.log(`\nmodel: ${stats[0]?.model}, ${perLevel} requests per level, each in a new session${opts.stream ? ', streamed' : ''}`);
   console.table(rows);
 } finally {
   server.close();

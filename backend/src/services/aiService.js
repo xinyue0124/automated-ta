@@ -53,9 +53,35 @@ export async function completeChat(messages) {
   return { content: completion.choices[0].message.content, usage: completion.usage, model: completion.model };
 }
 
+// Same, but streams: onDelta gets each piece of text as the model writes it.
+export async function streamChat(messages, onDelta, signal) {
+  const stream = await openai.chat.completions.create({
+    model: AI_MODEL,
+    messages,
+    temperature: 0.7,
+    max_tokens: 500,
+    stream: true,
+    stream_options: { include_usage: true } // the last chunk carries token usage
+  }, { signal });
+  let content = '';
+  let usage;
+  let model;
+  for await (const chunk of stream) {
+    model ||= chunk.model;
+    if (chunk.usage) usage = chunk.usage;
+    const delta = chunk.choices[0]?.delta?.content;
+    if (delta) {
+      content += delta;
+      onDelta(delta);
+    }
+  }
+  return { content, usage, model };
+}
+
 // excludeMessageId: the question itself, already saved by the route; it is sent once as the
 // final user message, so it must not also come back in the history.
-export async function generateAIResponse(userMessage, userId, sessionId, { excludeMessageId } = {}) {
+// onDelta: stream the answer; it receives each piece of text. signal aborts the model call.
+export async function generateAIResponse(userMessage, userId, sessionId, { excludeMessageId, onDelta, signal } = {}) {
   try {
     const start = performance.now();
     const stats = {};
@@ -66,11 +92,13 @@ export async function generateAIResponse(userMessage, userId, sessionId, { exclu
       // Mock response when OpenAI is not configured
       recordChatStats({ ...stats, totalMs: performance.now() - start, model: 'none (demo reply)' });
       const context = formatContext(relevantChunks);
-      return `I understand you're asking about: "${userMessage}"\n\n${
+      const reply = `I understand you're asking about: "${userMessage}"\n\n${
         context
           ? `I found these relevant sections from your notes:\n${context}\n\n`
           : 'To provide personalized help based on your class notes, please upload your notes using the file upload button.\n\n'
       }Note: This is a demo response. Configure your OpenAI API key in the backend .env file to get AI-powered responses.`;
+      onDelta?.(reply);
+      return reply;
     }
 
     // Get recent conversation history
@@ -85,13 +113,21 @@ export async function generateAIResponse(userMessage, userId, sessionId, { exclu
 
     const messages = buildMessages(userMessage, relevantChunks, historyResult.rows.reverse());
     const t1 = performance.now();
-    const answer = await completeChat(messages);
+    let firstTokenMs;
+    const answer = onDelta
+      ? await streamChat(messages, (delta) => {
+        firstTokenMs ??= performance.now() - t1;
+        onDelta(delta);
+      }, signal)
+      : await completeChat(messages);
     const t2 = performance.now();
     recordChatStats({
       ...stats,
       historyMs: t1 - t0,
       llmMs: t2 - t1,
+      llmFirstTokenMs: firstTokenMs,
       totalMs: t2 - start,
+      streamed: Boolean(onDelta),
       model: answer.model,
       promptTokens: answer.usage?.prompt_tokens,
       completionTokens: answer.usage?.completion_tokens,
@@ -99,6 +135,7 @@ export async function generateAIResponse(userMessage, userId, sessionId, { exclu
     });
     return answer.content;
   } catch (error) {
+    if (signal?.aborted) throw error;
     console.error('Error generating AI response:', error);
     return 'I apologize, but I encountered an error generating a response. Please try again.';
   }
