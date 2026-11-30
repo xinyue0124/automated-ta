@@ -3,7 +3,8 @@
 Measures whether the assistant finds the right course material for a student's question, and, with a model key, whether its answers stick to that material and decline questions the material does not cover. It runs the real pipeline: extract text, chunk it, embed it with the local model (all-MiniLM-L6-v2, no API key), store it in Postgres with pgvector, and search it with `searchRelevantChunks`.
 
 - `corpus/`: four documents for a fictional intro reporting course, written for this eval.
-- `questions.json`: 30 student-style questions, each with the passage that answers it, plus 10 questions the materials cannot answer.
+- `questions.json`: 30 student-style questions, each with the passage that answers it, plus 10 questions the materials cannot answer. Used to tune chunking, retrieval and the prompt.
+- `heldout.json`: 20 more questions and 8 off-topic ones, written later by a separate agent that saw only the corpus, never used for tuning (`--questions heldout.json`).
 
 ```bash
 DATABASE_URL=postgresql://postgres:postgres@localhost:5432/automated_ta npm run eval
@@ -64,6 +65,18 @@ Exact words that the embedding missed, "extension" and "roommate(s)", now reach 
 `mode 'rerank'` (the default) passes the hybrid search's top 10 to a cross-encoder, `ms-marco-MiniLM-L-6-v2`, run locally like the embedding model. A cross-encoder reads the question and the passage together, so it judges whether the passage answers the question instead of comparing two separate vectors. It found the last miss, "Am I allowed to use ChatGPT?", whose passage says "AI tools", and raised hit@1 from 70% to 80%. Scores are the same with 50 other tenants. Reranking only the top 5 saves half the time but loses that miss again. The 8-bit version of the model scored the same and was not faster on an Apple laptop CPU, so the full-precision model stays.
 
 The cost is CPU: about 9 ms per passage. It runs in worker threads (`RERANK_WORKERS`, default 2) so it does not block the server's event loop; see the load test in the main README. `RETRIEVAL_MODE=hybrid` turns it off. If reranking fails, search falls back to the hybrid order.
+### Held-out set
+
+The 30 tuning questions turned out to be easier than new ones: their wording sits closer to the notes. On the 20 held-out questions:
+
+| Retrieval | hit@1 | hit@3 | hit@5 | MRR |
+|---|---|---|---|---|
+| Vector only | 55% | 75% | 80% | 0.654 |
+| Hybrid | 60% | 80% | 90% | 0.706 |
+| **Hybrid + reranker** | **65%** | **85%** | **95%** | **0.756** |
+
+Each step still helps, so the changes were not overfitted to the tuning set, but the absolute numbers are 12 to 15 points lower. The misses are student wording with no shared words: "How do I turn in my stories?" (the notes say "submitted as a Google Doc"), "Can I wrap up my piece with my own take?" ("Never end a story with your own opinion"), "Should I write 12 p.m. for lunchtime events?" ("use noon"). Query rewriting is the next thing to try. The similarity threshold fails here: off-topic questions score up to 0.69 ("What year was the AP Stylebook first published?"), so refusals must come from the model, not from a cutoff.
+
 ## Answer quality
 
 `answers.js` sends each of the 40 questions through the app's own prompt (`buildMessages` in `aiService.js`, top 3 retrieved notes, temperature 0.7), then a judge model (`JUDGE_MODEL`, default the same model, temperature 0) grades the answer against the notes it was given and the reference passage from `questions.json`:
@@ -74,7 +87,7 @@ The cost is CPU: about 9 ms per passage. It runs in worker threads (`RERANK_WORK
 
 CI runs this part only if the repository has an `OPENAI_API_KEY` secret (plus optional `OPENAI_BASE_URL` and `AI_MODEL` variables); otherwise it is skipped and only retrieval is scored. Limits: one sample per question at temperature 0.7, and a model judging its own answers can be lenient; read the flagged answers the run prints.
 
-### Results (Nov 2026, DeepSeek `deepseek-chat` as model and judge, 3 runs per setup)
+### Results on the tuning set (Nov 2026, DeepSeek `deepseek-chat` as model and judge, 3 runs per setup)
 
 The first prompt asked the model to "use the notes as context". The notes-only prompt says to answer only from the notes, name the note used, and say the notes don't cover a question instead of answering from general knowledge. The reworded prompt adds two sentences: if a note answers the question, even in different words, answer from it, and for a yes-or-no question make sure the yes or no matches the note. Same questions and judge throughout.
 
@@ -94,4 +107,5 @@ Findings:
 2. **The notes-only prompt is sometimes too literal.** With hybrid search, "What is a kicker?" was refused in all 3 runs although its passage ranked 1st: the model quoted the definition and then said the notes "do not define the term". "Can I fix the grammar inside a direct quote?" was refused the same way once. It also once answered "Yes, AP style does not use the Oxford comma". These are prompt and model errors, not retrieval errors.
 3. **Rewording fixed the over-literal refusals.** "What is a kicker?" and "Can I use a press release as a source?" are answered correctly in all 3 runs, and no run gave a confidently wrong answer. A first rewording (only the "even in different words" sentence) turned the press-release refusal into "Yes. Your notes say press releases do not count", the same yes/no slip as the Oxford comma answer, so the yes-or-no sentence was added. The prompt was tuned on these same 30 questions and the gain is within run-to-run noise; a held-out question set would be the stricter test.
 4. **The reranker closed the last retrieval gap.** With every answer passage in the top 3, two of three runs answered all 30 course questions correctly. The misses left in the other run are the over-literal refusal ("kicker", plus "Can I use a press release as a source?") and the Oxford comma slip, which are prompt and model errors.
-5. **The judge is lenient.** It marks an honest "not covered" as correct when it does not contradict the reference, and "your notes don't cover this, but here is the answer" as a refusal. The "answered and correct" and "no outside knowledge" rows correct for this, and the eval prints "answered and correct" and "confidently wrong" directly; read the flagged answers each run prints. An API error on one question (such as a timeout) is reported and left out of the scores instead of stopping the run.
+5. **On the held-out set the reworded prompt still helps, a little.** With the reranker, both prompts refuse the same 3 questions whose passage was not retrieved, and stay at 100% groundedness and 100% off-topic refusal. Of the questions whose passage was retrieved, the reworded prompt answered all correctly in 2 of 3 runs, while the previous prompt missed 2 in every run, one of them the same yes/no slip ("Do I have to buy a book?" got "yes"; the syllabus says no textbook). Answered and correct: 15, 15, 15 of 20 before; 17 of 20, 13 of 16 and 15 of 19 after (5 of 84 calls timed out at 30 s and are not scored).
+6. **The judge is lenient.** It marks an honest "not covered" as correct when it does not contradict the reference, and "your notes don't cover this, but here is the answer" as a refusal. The "answered and correct" and "no outside knowledge" rows correct for this, and the eval prints "answered and correct" and "confidently wrong" directly; read the flagged answers each run prints. An API error on one question (such as a timeout) is reported and left out of the scores instead of stopping the run.

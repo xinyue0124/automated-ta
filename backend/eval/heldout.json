@@ -1,0 +1,34 @@
+{
+  "inScope": [
+    {"q": "What days and times does this class actually meet?", "doc": "syllabus.md", "evidence": "Tuesdays and Thursdays from 2:00 to 3:20 p.m."},
+    {"q": "Do I have to buy a book for this class?", "doc": "syllabus.md", "evidence": "There is no textbook to buy"},
+    {"q": "Is it okay to record an interview on my phone without telling the person?", "doc": "syllabus.md", "evidence": "You must ask permission before recording any interview."},
+    {"q": "If I email the class late Friday night, when will someone get back to me?", "doc": "syllabus.md", "evidence": "Questions sent after 6 p.m. on a Friday are answered on Monday."},
+    {"q": "Could I merge a couple of people I talked to into one person in my story?", "doc": "syllabus.md", "evidence": "combining several people into one composite character"},
+    {"q": "How do I turn in my stories, like what format?", "doc": "syllabus.md", "evidence": "submitted as a Google Doc shared with the instructor"},
+    {"q": "Does my very first sentence need to cover who, what, when, where, why and how?", "doc": "news-writing.md", "evidence": "You do not need all six in the first sentence."},
+    {"q": "If someone I interview gives me a percent figure, can I just use it as is?", "doc": "news-writing.md", "evidence": "do the math yourself instead of trusting a source's percentage"},
+    {"q": "With a really long quote, where should the 'she said' part go?", "doc": "news-writing.md", "evidence": "Put the attribution after the first sentence of a long quote"},
+    {"q": "Can I wrap up my piece by giving my own take on the issue?", "doc": "news-writing.md", "evidence": "Never end a story with your own opinion."},
+    {"q": "About how many words should a normal news article be?", "doc": "news-writing.md", "evidence": "a standard news story runs 500 to 700 words"},
+    {"q": "A person I'm interviewing offered to buy me a coffee. Am I allowed to accept?", "doc": "ethics-and-sourcing.md", "evidence": "a cup of coffee during an interview is the only exception"},
+    {"q": "Can I cover an event put on by the club I'm a member of?", "doc": "ethics-and-sourcing.md", "evidence": "Do not write about organizations you belong to"},
+    {"q": "Two people told me different numbers. Should I just go with something in the middle?", "doc": "ethics-and-sourcing.md", "evidence": "Do not split the difference."},
+    {"q": "Is it okay to print the name of a 16-year-old who got charged with something?", "doc": "ethics-and-sourcing.md", "evidence": "Do not name a minor accused of a crime."},
+    {"q": "What kind of questions get people to actually open up and talk?", "doc": "ethics-and-sourcing.md", "evidence": "Ask open questions that begin with how, why, or what happened"},
+    {"q": "Should I write 12 p.m. for lunchtime events?", "doc": "ap-style.md", "evidence": "use noon and midnight instead of 12 p.m. and 12 a.m."},
+    {"q": "Do I capitalize 'coach' when it's right before someone's name?", "doc": "ap-style.md", "evidence": "Lowercase job descriptions that are not formal titles"},
+    {"q": "When I mention Evanston, do I need to add the state too?", "doc": "ap-style.md", "evidence": "Smaller cities need the state: Evanston, Illinois."},
+    {"q": "Should the name of a newspaper go in quotation marks?", "doc": "ap-style.md", "evidence": "Do not use quotation marks or italics for the names of newspapers"}
+  ],
+  "outOfScope": [
+    "When is the last day to drop a class this quarter without a W?",
+    "Does JOUR 201 count toward the journalism minor requirements?",
+    "Who won the Pulitzer Prize for investigative reporting last year?",
+    "How do I file a FOIA request with a federal agency?",
+    "Is the student newspaper looking for new photographers?",
+    "What year was the AP Stylebook first published?",
+    "Where on campus can I get a replacement student ID card?",
+    "What is the difference between a copy editor and a managing editor at a newspaper?"
+  ]
+}

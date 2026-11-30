@@ -3,7 +3,8 @@
 //
 //   DATABASE_URL=... npm run eval -- [--chunk-size 1000] [--overlap 200] [--threshold 0.22]
 //                                   [--force-index] [--tenants N] [--json out.json]
-//                                   [--retrieval-only] [--retrieval hybrid|vector]
+//                                   [--retrieval-only] [--retrieval rerank|hybrid|vector]
+//                                   [--questions heldout.json]
 //
 // With OPENAI_API_KEY set it also scores the model's answers (eval/answers.js); without one that
 // part is skipped. Exits 1 if hit@3 falls below MIN_HIT_AT_3, so CI catches retrieval regressions.
@@ -29,7 +30,8 @@ const { values: opts } = parseArgs({
     tenants: { type: 'string', default: '0' },
     json: { type: 'string' },
     'retrieval-only': { type: 'boolean', default: false },
-    retrieval: { type: 'string', default: process.env.RETRIEVAL_MODE || 'rerank' } // or 'hybrid', 'vector'
+    retrieval: { type: 'string', default: process.env.RETRIEVAL_MODE || 'rerank' }, // or 'hybrid', 'vector'
+    questions: { type: 'string', default: 'questions.json' } // heldout.json: never used for tuning
   }
 });
 const chunkSize = Number(opts['chunk-size']);
@@ -42,7 +44,7 @@ const mode = opts.retrieval;
 if (opts['force-index']) pool.on('connect', (client) => client.query('SET enable_seqscan = off'));
 
 const corpusDir = new URL('./corpus/', import.meta.url);
-const { inScope, outOfScope } = JSON.parse(await readFile(new URL('./questions.json', import.meta.url), 'utf8'));
+const { inScope, outOfScope } = JSON.parse(await readFile(new URL(`./${opts.questions}`, import.meta.url), 'utf8'));
 
 await pool.query(await readFile(new URL('../db/init.sql', import.meta.url), 'utf8'));
 const { rows: [user] } = await pool.query(
