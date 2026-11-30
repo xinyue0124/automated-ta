@@ -80,6 +80,8 @@ jobs:
         run: npm run eval -- --questions heldout.json --retrieval-only
       - name: Retrieval eval on follow-up questions
         run: npm run eval -- --questions followups.json --retrieval-only
+      - name: Retrieval eval on the final test set
+        run: npm run eval -- --questions test.json --retrieval-only
       - name: Retrieval eval (large-table plan, 50 other tenants)
         run: npm run eval -- --force-index --tenants 50 --retrieval-only
       - name: Load test (app and database only, no model)

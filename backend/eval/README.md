@@ -111,7 +111,19 @@ Held-out hit@5 is 95% against hit@3 85%, so the model was missing passages that 
 
 1. **Short follow-ups still carry the words that matter**, such as "roommate", "late" or "percent sign", and the model sees the conversation anyway, so search does not need the history here. Adding the previous question pulls its passage up and pushes the follow-up's down; condensing adds a model call and loses a passage that search alone finds.
 2. **The misses are over-literal refusals, not retrieval.** "Do I keep using it every time I mention her later in the story?" (after a question about titles) and "And how should that kind of story wrap up?" (after the nut graf) were refused although their passages were among the 5 notes. The next fix is in the prompt: tell the model the question may refer back to the conversation.
-3. **The condensed run's "confidently wrong" answer was right, but from the conversation, not the notes.** Search missed the AI-disclosure passage, and the model repeated the rule from its own previous answer. The judge marks that ungrounded, which is the strict reading: a model that answers from the chat history can repeat its own earlier mistakes.
+3. **Telling the model that a question may refer back did not help.** One added sentence, used only when there is earlier conversation (so single questions get the same prompt), gave 11, 13 and 13 of 15, and both targeted refusals remained. The model refuses with the note ranked 1st or 2nd: "late stories lose one letter grade for each day" but "the notes do not state the penalty for two days specifically". The sentence was dropped; more rewording against these 15 would be tuning on them.
+4. **The condensed run's "confidently wrong" answer was right, but from the conversation, not the notes.** Search missed the AI-disclosure passage, and the model repeated the rule from its own previous answer. The judge marks that ungrounded, which is the strict reading: a model that answers from the chat history can repeat its own earlier mistakes.
+
+### Final test set (Nov 30)
+
+By this point every question set above had informed a decision. `test.json` was written last, by a separate agent from the course files alone: 20 standalone questions, 10 follow-ups and 10 off-topic (4 of them follow-ups). It was not read until it was scored, and nothing was changed after. Same prompt in both rows, 3 runs each:
+
+| Setup | hit@3 / hit@5 / MRR | Answered and correct | Standalone / follow-ups | Confidently wrong | Off-topic refused |
+|---|---|---|---|---|---|
+| Original search: vector only, top 3 notes | 80% / 97% / 0.711 | 24, 23, 24 of 30 | 16 / 7–8 | 1 each run | 100% |
+| **Final: hybrid + reranker, top 5 notes** | 93% / 93% / 0.817 | 26, 27, 27 of 30 | 18 / 8–9 | 1, 1, 2 | 100% |
+
+(Hybrid alone: 93% / 93% / 0.794.) Every miss of the original setup is retrieval: the passage ranked 4th or lower, and the model refused ("Can I interview my roommate?", "Is there any way to get extra time?") or answered from a nearby note ("What happens if I spell a name wrong?" got the correction-memo rule, not "an automatic F"). The final setup's misses are of three kinds: the noon gap again ("12 in the afternoon", passage not in the top 5); a reasoning slip with the right note ranked 1st ("Do I write out 7?" quoted "spell out one through nine" and then said "use the digit", in all 3 runs); and an answer taken from the conversation when search missed the passage ("And after that?"). Hybrid search costs one passage at hit@5 (97% to 93%). This set now runs in CI and is no longer blind.
 
 ## Answer quality
 

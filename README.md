@@ -264,6 +264,7 @@ Results (Nov 2026, chunks of 1000/200 characters, top 3 sent to the model until 
 
 | Metric | Result |
 |---|---|
+| **Final test set** (30 course + 10 off-topic questions, written independently, scored once after all changes): answered and correct | 26–27 of 30 (original vector search with top 3 notes: 23–24), hit@3 93% (80%), off-topic refused 100% |
 | Retrieval hit@3 / hit@1 / MRR (hybrid + reranker) | 100% / 80% / 0.900 (hybrid: 97% / 70% / 0.828; vector only: 87% / 73% / 0.826) |
 | Held-out set (20 questions never used for tuning): hit@3, answered and correct | 85% (vector only 75%); 15–17 of 20, the misses being retrieval misses |
 | Top 5 notes to the model instead of 3 (now default): held-out answered and correct | 17 → 18–19 of 20, none confidently wrong; prompt 755 → 1,139 tokens, same latency |
