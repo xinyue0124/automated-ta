@@ -313,7 +313,7 @@ The tables above used hybrid search. The reranker (now the default) adds CPU wor
 | 10 | 0.85 s / 1.45 s | 1.14 s / 1.62 s | 282 ms |
 | 20 | 0.73 s / 1.01 s | 1.51 s / 2.53 s | 766 ms |
 
-Without the model, this Mac reranks about 10–12 questions per second (p95 4.3 s at 50 concurrent, against 117 ms for hybrid search).
+Without the model, this Mac reranks about 10–12 questions per second (p95 4.3 s at 50 concurrent, against 117 ms for hybrid search). A GitHub Actions runner is about 3 times slower: 270 ms per rerank, about 4 questions per second, p95 13 s at 50 concurrent.
 
 Findings:
 
@@ -321,7 +321,7 @@ Findings:
 2. **Streaming saves about 0.3 s, not more, because the answers are short.** Students see the first words at p50 0.76 s instead of the full answer at 1.07 s (1 user). Answers average about 50 tokens, so most of the wait is the model's time to its first token, about 0.75 s, which streaming cannot remove. Longer answers would gain more.
 3. **With hybrid search, latency stays flat from 1 to 50 concurrent students.** p95 stays between 1.57 and 1.76 s with no errors, because each request mostly waits on the model API.
 4. **Without the model, a small CI machine serves about 140 requests per second**, and past 10 concurrent requests extra load turns into queueing (p95 759 ms at 50). Where that queue forms (the 10-connection Postgres pool, or the embedding model on the CPU) is not measured yet.
-5. **The reranker trades load capacity for accuracy.** It adds about 0.1 s for one student and about 0.3 s at 10 at once, and caps one server at about 10 reranks per second on this laptop; past that, questions queue. Run in the main thread, it also stalled every other request (embedding time rose from 3 ms to 166 ms at 50 concurrent); in 2 worker threads, embedding and search stay under 10 ms. For one course the accuracy is worth it; `RETRIEVAL_MODE=hybrid` turns it off, and more CPUs or a separate rerank service would scale it.
+5. **The reranker trades load capacity for accuracy.** It adds about 0.1 s for one student and about 0.3 s at 10 at once, and caps one server at about 10 reranks per second on this laptop (about 4 on a CI machine); past that, questions queue. Run in the main thread, it also stalled every other request (embedding time rose from 3 ms to 166 ms at 50 concurrent); in 2 worker threads, embedding and search stay under 10 ms. For one course the accuracy is worth it; `RETRIEVAL_MODE=hybrid` turns it off, and more CPUs or a separate rerank service would scale it.
 6. **A model call had no real time limit.** One streamed answer stalled for about 15 minutes during a load test: the SDK's default is a 10-minute timeout with 2 retries. Model calls are now capped at 30 seconds (`MODEL_TIMEOUT_MS`), and the student gets an error message instead of a stuck spinner.
 7. **The question was sent to the model twice.** The route saved the question and then loaded the session history, which already contained it. Fixed: prompt tokens 747 → 736 per answer.
 
