@@ -76,21 +76,22 @@ CI runs this part only if the repository has an `OPENAI_API_KEY` secret (plus op
 
 ### Results (Nov 2026, DeepSeek `deepseek-chat` as model and judge, 3 runs per setup)
 
-The first prompt asked the model to "use the notes as context". The notes-only prompt says to answer only from the notes, name the note used, and say the notes don't cover a question instead of answering from general knowledge. Same questions and judge throughout.
+The first prompt asked the model to "use the notes as context". The notes-only prompt says to answer only from the notes, name the note used, and say the notes don't cover a question instead of answering from general knowledge. The reworded prompt adds two sentences: if a note answers the question, even in different words, answer from it, and for a yes-or-no question make sure the yes or no matches the note. Same questions and judge throughout.
 
-| Metric (range over 3 runs) | Old prompt, vector | Notes-only, vector | Notes-only, hybrid | **Notes-only, reranked (current)** |
-|---|---|---|---|---|
-| Groundedness, course questions (mean of 0–2, as %) | 83–85% | 98–100% | 98–100% | 100% |
-| Course answers fully grounded (score 2) | 70–73% | 97–100% | 97–100% | 100% |
-| Off-topic: says the notes don't cover it | 60–80% | 100% | 100% | 100% |
-| Off-topic: no outside knowledge at all | 30–60% | 100% | 100% | 100% |
-| Course questions answered and correct | 26–27 of 30 | 25 of 30 | 26–28 of 30 | **27–30 of 30** (30, 27, 30) |
-| Course answers confidently wrong | 2–3 | 1–2 | 0–1 | 0–1 |
-| Course questions refused | 1–2 | 3–4 | 2–3 | 0–2 |
+| Metric (range over 3 runs) | Old prompt, vector | Notes-only, vector | Notes-only, hybrid | Notes-only, reranked | **Reworded, reranked (current)** |
+|---|---|---|---|---|---|
+| Groundedness, course questions (mean of 0–2, as %) | 83–85% | 98–100% | 98–100% | 100% | 100% |
+| Course answers fully grounded (score 2) | 70–73% | 97–100% | 97–100% | 100% | 100% |
+| Off-topic: says the notes don't cover it | 60–80% | 100% | 100% | 100% | 100% |
+| Off-topic: no outside knowledge at all | 30–60% | 100% | 100% | 100% | 100% |
+| Course questions answered and correct | 26–27 of 30 | 25 of 30 | 26–28 of 30 | 27–30 of 30 (30, 27, 30) | **28–30 of 30** (30, 28, 30) |
+| Course answers confidently wrong | 2–3 | 1–2 | 0–1 | 0–1 | **0** |
+| Course questions refused | 1–2 | 3–4 | 2–3 | 0–2 | 0–2 |
 
 Findings:
 
 1. **Every wrong answer traced to retrieval.** With vector search, each incorrect course answer was a question whose answer passage ranked 4th or 5th, outside the 3 notes the model sees. The old prompt filled the gap from general knowledge ("Can I interview my roommate?" got "yes"; the syllabus forbids it). The notes-only prompt refused instead. Hybrid search put those passages in the top 3, and the refusals became correct answers.
 2. **The notes-only prompt is sometimes too literal.** With hybrid search, "What is a kicker?" was refused in all 3 runs although its passage ranked 1st: the model quoted the definition and then said the notes "do not define the term". "Can I fix the grammar inside a direct quote?" was refused the same way once. It also once answered "Yes, AP style does not use the Oxford comma". These are prompt and model errors, not retrieval errors.
-3. **The reranker closed the last retrieval gap.** With every answer passage in the top 3, two of three runs answered all 30 course questions correctly. The misses left in the other run are the over-literal refusal ("kicker", plus "Can I use a press release as a source?") and the Oxford comma slip, which are prompt and model errors.
-4. **The judge is lenient.** It marks an honest "not covered" as correct when it does not contradict the reference, and "your notes don't cover this, but here is the answer" as a refusal. The "answered and correct" and "no outside knowledge" rows correct for this; read the flagged answers each run prints.
+3. **Rewording fixed the over-literal refusals.** "What is a kicker?" and "Can I use a press release as a source?" are answered correctly in all 3 runs, and no run gave a confidently wrong answer. A first rewording (only the "even in different words" sentence) turned the press-release refusal into "Yes. Your notes say press releases do not count", the same yes/no slip as the Oxford comma answer, so the yes-or-no sentence was added. The prompt was tuned on these same 30 questions and the gain is within run-to-run noise; a held-out question set would be the stricter test.
+4. **The reranker closed the last retrieval gap.** With every answer passage in the top 3, two of three runs answered all 30 course questions correctly. The misses left in the other run are the over-literal refusal ("kicker", plus "Can I use a press release as a source?") and the Oxford comma slip, which are prompt and model errors.
+5. **The judge is lenient.** It marks an honest "not covered" as correct when it does not contradict the reference, and "your notes don't cover this, but here is the answer" as a refusal. The "answered and correct" and "no outside knowledge" rows correct for this, and the eval prints "answered and correct" and "confidently wrong" directly; read the flagged answers each run prints. An API error on one question (such as a timeout) is reported and left out of the scores instead of stopping the run.

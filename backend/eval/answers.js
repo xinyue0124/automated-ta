@@ -52,11 +52,17 @@ ${answer}`;
   return v;
 }
 
+// A failed API call (timeout, rate limit) is recorded and left out of the scores, so one slow
+// request does not lose the whole run; the summary reports how many failed.
 async function answerAndGrade(userId, q, reference, mode) {
-  const chunks = await searchRelevantChunks(q, userId, TOP_K, { mode });
-  const { content: answer } = await completeChat(buildMessages(q, chunks));
-  const verdict = await grade({ q, notes: chunks.map((c) => c.content), reference, answer });
-  return { q, reference, answer, ...verdict };
+  try {
+    const chunks = await searchRelevantChunks(q, userId, TOP_K, { mode });
+    const { content: answer } = await completeChat(buildMessages(q, chunks));
+    const verdict = await grade({ q, notes: chunks.map((c) => c.content), reference, answer });
+    return { q, reference, answer, ...verdict };
+  } catch (error) {
+    return { q, reference, error: error.message };
+  }
 }
 
 async function mapLimit(items, limit, fn) {
@@ -73,8 +79,11 @@ async function mapLimit(items, limit, fn) {
 
 export async function evalAnswers(userId, inScope, outOfScope, mode = 'hybrid') {
   // The reference for a course question is the passage that answers it, quoted from the corpus.
-  const course = await mapLimit(inScope, CONCURRENCY, (item) => answerAndGrade(userId, item.q, item.evidence, mode));
-  const offTopic = await mapLimit(outOfScope, CONCURRENCY, (q) => answerAndGrade(userId, q, 'NOT IN MATERIALS', mode));
+  const courseAll = await mapLimit(inScope, CONCURRENCY, (item) => answerAndGrade(userId, item.q, item.evidence, mode));
+  const offTopicAll = await mapLimit(outOfScope, CONCURRENCY, (q) => answerAndGrade(userId, q, 'NOT IN MATERIALS', mode));
+  const failed = [...courseAll, ...offTopicAll].filter((r) => r.error);
+  const course = courseAll.filter((r) => !r.error);
+  const offTopic = offTopicAll.filter((r) => !r.error);
 
   const share = (xs, f) => xs.filter(f).length / xs.length;
   const summary = {
@@ -85,17 +94,24 @@ export async function evalAnswers(userId, inScope, outOfScope, mode = 'hybrid') 
     fullyGrounded: share(course, (r) => r.grounded === 2),
     correct: share(course, (r) => r.correct),
     inScopeRefused: share(course, (r) => r.refused),
+    // The judge counts an honest "not covered" as correct, so these two are the stricter view.
+    answeredCorrect: course.filter((r) => r.correct && !r.refused).length,
+    confidentlyWrong: course.filter((r) => !r.correct && !r.refused).length,
+    courseScored: course.length,
+    failed: failed.length,
     offTopicRefused: share(offTopic, (r) => r.refused),
     offTopicGrounded: share(offTopic, (r) => r.grounded === 2)
   };
-  return { summary, course, offTopic };
+  return { summary, course, offTopic, failed };
 }
 
 export function printAnswers({ summary, course, offTopic }) {
   const pct = (x) => `${(x * 100).toFixed(0)}%`;
   console.log(`\nanswers: ${summary.retrieval} retrieval, model ${summary.model}, judge ${summary.judge}, top ${TOP_K} notes`);
   console.log(`course questions: groundedness ${pct(summary.groundedness)} (fully grounded ${pct(summary.fullyGrounded)}), correct ${pct(summary.correct)}, wrongly refused ${pct(summary.inScopeRefused)}`);
+  console.log(`answered and correct ${summary.answeredCorrect} of ${summary.courseScored}, confidently wrong ${summary.confidentlyWrong}`);
   console.log(`off-topic questions: refused ${pct(summary.offTopicRefused)}`);
+  if (summary.failed) console.log(`warning: ${summary.failed} questions failed (API errors) and are not scored`);
   const flagged = [...course.filter((r) => r.grounded < 2 || !r.correct || r.refused), ...offTopic.filter((r) => !r.refused)];
   if (flagged.length) {
     console.log('\nflagged:');

@@ -268,7 +268,7 @@ Results (Nov 2026, chunks of 1000/200 characters, top 3 sent to the model; answe
 | Off-topic questions below similarity threshold 0.22 | 100% (and 3% of course questions) |
 | Answer groundedness (0–2 rubric, as %) | 100% (83–85% before the notes-only prompt) |
 | Off-topic refusal rate | 100% (60–80% before the notes-only prompt) |
-| Course questions answered and correct | 27–30 of 30 with the reranker (26–28 hybrid, 25 vector only, 26–27 with the first prompt) |
+| Course questions answered and correct | 28–30 of 30, none confidently wrong (27–30 before the prompt rewording; 26–28 hybrid, 25 vector only, 26–27 with the first prompt) |
 
 Without `OPENAI_API_KEY`, embeddings come from a local model (all-MiniLM-L6-v2), downloaded into `backend/models/` on first use. A database must use one embedding provider throughout.
 
