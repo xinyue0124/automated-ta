@@ -21,6 +21,36 @@ const openai = process.env.OPENAI_API_KEY
   ? new OpenAI({ apiKey: process.env.OPENAI_API_KEY, timeout: MODEL_TIMEOUT_MS, maxRetries: 1 })
   : null;
 
+// A follow-up ("what if it's two days late?") means little on its own, so search can use the
+// conversation. SEARCH_HISTORY: off (the question alone), last (the previous question and this
+// one, no model call), condense (the model rewrites the follow-up as a standalone question;
+// without a key, or if that call fails, it falls back to last).
+const SEARCH_HISTORY = process.env.SEARCH_HISTORY || 'off';
+const CONDENSE_PROMPT = `Rewrite the student's last message as one standalone question that makes sense without the conversation, keeping the student's own words where possible. If it already stands alone, return it unchanged. Reply with the question only.`;
+
+export async function searchTextFor(question, history = [], how = SEARCH_HISTORY) {
+  const previous = history.filter((m) => m.role === 'user').at(-1)?.content;
+  if (!previous || how === 'off') return question;
+  if (how === 'condense' && openai) {
+    try {
+      const res = await openai.chat.completions.create({
+        model: AI_MODEL,
+        temperature: 0,
+        max_tokens: 100,
+        messages: [
+          { role: 'system', content: CONDENSE_PROMPT },
+          { role: 'user', content: [...history.slice(-4), { role: 'user', content: question }].map((m) => `${m.role}: ${m.content}`).join('\n\n') }
+        ]
+      }, { timeout: 5000 });
+      const text = res.choices[0].message.content.trim();
+      if (text) return text;
+    } catch (error) {
+      console.error('Condensing the follow-up failed, searching with the previous question:', error.message);
+    }
+  }
+  return `${previous}\n${question}`;
+}
+
 function formatContext(relevantChunks) {
   if (relevantChunks.length === 0) return '';
   return 'Based on your notes:\n\n' +
@@ -96,8 +126,22 @@ export async function generateAIResponse(userMessage, userId, sessionId, { exclu
   try {
     const start = performance.now();
     const stats = {};
-    // Search for relevant context from user's notes
-    const relevantChunks = await searchRelevantChunks(userMessage, userId, CONTEXT_NOTES, { timings: stats });
+    // Recent conversation, oldest first; follow-up questions are searched with it
+    const t0 = performance.now();
+    const historyResult = await pool.query(
+      `SELECT role, content FROM chat_messages
+       WHERE session_id = $1 AND id IS DISTINCT FROM $2
+       ORDER BY created_at DESC
+       LIMIT 10`,
+      [sessionId, excludeMessageId ?? null]
+    );
+    const history = historyResult.rows.reverse();
+    stats.historyMs = performance.now() - t0;
+
+    const tq = performance.now();
+    const searchText = await searchTextFor(userMessage, history);
+    if (searchText !== userMessage) stats.searchTextMs = performance.now() - tq;
+    const relevantChunks = await searchRelevantChunks(searchText, userId, CONTEXT_NOTES, { timings: stats });
 
     if (!openai) {
       // Mock response when OpenAI is not configured
@@ -112,17 +156,7 @@ export async function generateAIResponse(userMessage, userId, sessionId, { exclu
       return reply;
     }
 
-    // Get recent conversation history
-    const t0 = performance.now();
-    const historyResult = await pool.query(
-      `SELECT role, content FROM chat_messages
-       WHERE session_id = $1 AND id IS DISTINCT FROM $2
-       ORDER BY created_at DESC
-       LIMIT 10`,
-      [sessionId, excludeMessageId ?? null]
-    );
-
-    const messages = buildMessages(userMessage, relevantChunks, historyResult.rows.reverse());
+    const messages = buildMessages(userMessage, relevantChunks, history);
     const t1 = performance.now();
     let firstTokenMs;
     const answer = onDelta
@@ -134,7 +168,6 @@ export async function generateAIResponse(userMessage, userId, sessionId, { exclu
     const t2 = performance.now();
     recordChatStats({
       ...stats,
-      historyMs: t1 - t0,
       llmMs: t2 - t1,
       llmFirstTokenMs: firstTokenMs,
       totalMs: t2 - start,

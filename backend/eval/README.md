@@ -99,6 +99,20 @@ Held-out hit@5 is 95% against hit@3 85%, so the model was missing passages that 
 
 5 notes answer "Can I wrap up my piece with my own take?" and "Should I write 12 p.m. for lunchtime events?" in every run; their passages rank 4th and 5th. The cost: in 2 of 3 runs the model refused "Two people told me different numbers. Should I go with something in the middle?", whose note says "Do not split the difference", although it was among the 5. More notes dilute the one that matters. Cost per answer stays about $0.0001 because the repeated notes hit DeepSeek's prompt cache; latency differences are within run-to-run noise. "How do I turn in my stories?" is still missed: its passage is outside the top 5. The held-out set has now informed one setting, so it is less blind than before.
 
+### Follow-up questions (Nov 30)
+
+`followups.json` has 15 two-turn conversations whose second question only makes sense after the first ("What time are stories due?" then "What if it's two days late?"), plus 5 whose follow-up is off-topic, written by a separate agent from the course files alone. The answer eval asks the first question for real, then the follow-up with that exchange as history, and grades only the follow-up. `SEARCH_HISTORY` sets what search sees: `off` (the follow-up alone, the default), `last` (the previous question plus the follow-up) or `condense` (the model first rewrites the follow-up as a standalone question). 3 runs each, top 5 notes:
+
+| Search sees | hit@3 / hit@5 | Answered and correct | Confidently wrong | Off-topic refused | Median search |
+|---|---|---|---|---|---|
+| **The follow-up alone (default)** | 87% / 100% | 13, 14, 13 of 15 | 0 | 100% | 0.1 s |
+| Previous question + follow-up | 80% / 100% | 14, 13, 14 of 15 | 0 | 100% | 0.1 s |
+| Model-condensed question | 73–80% / 93% | 12, 13, 12 of 15 | 1 each run | 100% | 1.1 s |
+
+1. **Short follow-ups still carry the words that matter**, such as "roommate", "late" or "percent sign", and the model sees the conversation anyway, so search does not need the history here. Adding the previous question pulls its passage up and pushes the follow-up's down; condensing adds a model call and loses a passage that search alone finds.
+2. **The misses are over-literal refusals, not retrieval.** "Do I keep using it every time I mention her later in the story?" (after a question about titles) and "And how should that kind of story wrap up?" (after the nut graf) were refused although their passages were among the 5 notes. The next fix is in the prompt: tell the model the question may refer back to the conversation.
+3. **The condensed run's "confidently wrong" answer was right, but from the conversation, not the notes.** Search missed the AI-disclosure passage, and the model repeated the rule from its own previous answer. The judge marks that ungrounded, which is the strict reading: a model that answers from the chat history can repeat its own earlier mistakes.
+
 ## Answer quality
 
 `answers.js` sends each of the 40 questions through the app's own prompt (`buildMessages` in `aiService.js`, top `CONTEXT_NOTES` retrieved notes, temperature 0.7), then a judge model (`JUDGE_MODEL`, default the same model, temperature 0) grades the answer against the notes it was given and the reference passage from `questions.json`:

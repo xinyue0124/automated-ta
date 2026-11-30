@@ -4,7 +4,8 @@
 //   DATABASE_URL=... npm run eval -- [--chunk-size 1000] [--overlap 200] [--threshold 0.22]
 //                                   [--force-index] [--tenants N] [--json out.json]
 //                                   [--retrieval-only] [--retrieval rerank|hybrid|vector]
-//                                   [--questions heldout.json]
+//                                   [--questions heldout.json|followups.json]
+//                                   [--search-history off|last|condense]
 //
 // With OPENAI_API_KEY set it also scores the model's answers (eval/answers.js); without one that
 // part is skipped. Exits 1 if hit@3 falls below MIN_HIT_AT_3, so CI catches retrieval regressions.
@@ -32,7 +33,9 @@ const { values: opts } = parseArgs({
     'retrieval-only': { type: 'boolean', default: false },
     retrieval: { type: 'string', default: process.env.RETRIEVAL_MODE || 'rerank' }, // or 'hybrid', 'vector'
     questions: { type: 'string', default: 'questions.json' }, // heldout.json: never used for tuning
-    rewrite: { type: 'boolean', default: process.env.QUERY_REWRITE === '1' } // needs a model key
+    rewrite: { type: 'boolean', default: process.env.QUERY_REWRITE === '1' }, // needs a model key
+    // followups.json: two-turn conversations; how the follow-up is searched (aiService.js)
+    'search-history': { type: 'string', default: process.env.SEARCH_HISTORY || 'off' }
   }
 });
 const chunkSize = Number(opts['chunk-size']);
@@ -40,13 +43,19 @@ const overlap = Number(opts.overlap);
 const threshold = Number(opts.threshold);
 const mode = opts.retrieval;
 const rewrite = opts.rewrite;
+const how = opts['search-history'];
+const { searchTextFor } = await import('../src/services/aiService.js');
+// A follow-up item has the conversation's first question in `first`.
+const searchText = (item) => (item.first ? searchTextFor(item.q, [{ role: 'user', content: item.first }], how) : item.q);
 
 // On a small table Postgres scans it directly. With many rows it uses indexes instead.
 // --force-index disables sequential scans so the eval measures that larger-table plan.
 if (opts['force-index']) pool.on('connect', (client) => client.query('SET enable_seqscan = off'));
 
 const corpusDir = new URL('./corpus/', import.meta.url);
-const { inScope, outOfScope } = JSON.parse(await readFile(new URL(`./${opts.questions}`, import.meta.url), 'utf8'));
+const { inScope, outOfScope: offTopicItems } = JSON.parse(await readFile(new URL(`./${opts.questions}`, import.meta.url), 'utf8'));
+
+const outOfScope = offTopicItems.map((o) => (typeof o === 'string' ? { q: o } : o));
 
 await pool.query(await readFile(new URL('../db/init.sql', import.meta.url), 'utf8'));
 const { rows: [user] } = await pool.query(
@@ -91,7 +100,7 @@ try {
   const latencies = [];
   for (const item of inScope) {
     const t0 = performance.now();
-    const hits = await searchRelevantChunks(item.q, user.id, K, { mode, rewrite });
+    const hits = await searchRelevantChunks(await searchText(item), user.id, K, { mode, rewrite });
     latencies.push(performance.now() - t0);
     const rank = hits.findIndex((h) => h.content.includes(item.evidence)) + 1; // 0 = not in top K
     results.push({ ...item, rank, retrieved: hits.length, top1: maxSimilarity(hits) });
@@ -99,9 +108,9 @@ try {
 
   // Out-of-scope questions: the best similarity should be low enough to say "not in your materials"
   const offTopic = [];
-  for (const q of outOfScope) {
-    const hits = await searchRelevantChunks(q, user.id, K, { mode, rewrite });
-    offTopic.push({ q, top1: maxSimilarity(hits) });
+  for (const item of outOfScope) {
+    const hits = await searchRelevantChunks(await searchText(item), user.id, K, { mode, rewrite });
+    offTopic.push({ q: item.q, top1: maxSimilarity(hits) });
   }
 
   const n = results.length;
@@ -113,13 +122,13 @@ try {
   const medianMs = latencies.sort((a, b) => a - b)[Math.floor(latencies.length / 2)];
 
   const summary = {
-    config: { retrieval: mode, rewrite, chunkSize, overlap, k: K, threshold, chunks: chunkCount, otherTenants: tenants, forceIndex: opts['force-index'] },
+    config: { retrieval: mode, rewrite, searchHistory: how, chunkSize, overlap, k: K, threshold, chunks: chunkCount, otherTenants: tenants, forceIndex: opts['force-index'] },
     retrieval: { 'hit@1': hitAt(1), 'hit@3': hitAt(3), [`hit@${K}`]: hitAt(K), mrr, questionsWithFewerThanKResults: short, medianSearchMs: Math.round(medianMs) },
     outOfScope: { refusedAtThreshold: refused, inScopeWronglyRefused: falseRefusals }
   };
 
   const pct = (x) => `${(x * 100).toFixed(0)}%`;
-  console.log(`\n${mode} retrieval${rewrite ? ' + query rewrite' : ''}, chunk ${chunkSize}/${overlap}, ${chunkCount} chunks, ${n} questions, k=${K}${tenants ? `, ${tenants} other tenants` : ''}${opts['force-index'] ? ', vector index forced' : ''}`);
+  console.log(`\n${mode} retrieval${rewrite ? ' + query rewrite' : ''}${inScope[0].first ? `, follow-ups searched with history: ${how}` : ''}, chunk ${chunkSize}/${overlap}, ${chunkCount} chunks, ${n} questions, k=${K}${tenants ? `, ${tenants} other tenants` : ''}${opts['force-index'] ? ', vector index forced' : ''}`);
   console.log(`hit@1 ${pct(hitAt(1))}  hit@3 ${pct(hitAt(3))}  hit@${K} ${pct(hitAt(K))}  MRR ${mrr.toFixed(3)}  median search ${medianMs.toFixed(0)} ms`);
   if (short) console.log(`warning: ${short} searches returned fewer than ${K} chunks`);
   console.log(`threshold ${threshold}: refuses ${pct(refused)} of off-topic questions, wrongly refuses ${pct(falseRefusals)} of course questions`);
@@ -137,7 +146,7 @@ try {
     // no model calls
   } else if (process.env.OPENAI_API_KEY) {
     const { evalAnswers, printAnswers } = await import('./answers.js');
-    answers = await evalAnswers(user.id, inScope, outOfScope, mode, rewrite);
+    answers = await evalAnswers(user.id, inScope, outOfScope, mode, rewrite, how);
     printAnswers(answers);
   } else {
     console.log('\nanswers: skipped (set OPENAI_API_KEY to score groundedness and refusals)');

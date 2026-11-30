@@ -2,7 +2,7 @@
 // then have a judge model score the answer against a fixed rubric. Needs OPENAI_API_KEY (any
 // OpenAI-compatible API via OPENAI_BASE_URL and AI_MODEL; JUDGE_MODEL defaults to AI_MODEL).
 import OpenAI from 'openai';
-import { buildMessages, completeChat, AI_MODEL, CONTEXT_NOTES } from '../src/services/aiService.js';
+import { buildMessages, completeChat, searchTextFor, AI_MODEL, CONTEXT_NOTES } from '../src/services/aiService.js';
 import { searchRelevantChunks } from '../src/services/documentProcessor.js';
 
 export const JUDGE_MODEL = process.env.JUDGE_MODEL || AI_MODEL;
@@ -54,11 +54,20 @@ ${answer}`;
 
 // A failed API call (timeout, rate limit) is recorded and left out of the scores, so one slow
 // request does not lose the whole run; the summary reports how many failed.
-async function answerAndGrade(userId, q, reference, mode, rewrite) {
+// A follow-up item ({ first, q }) is a two-turn conversation: the app answers the first question,
+// then the follow-up with that exchange as history; only the follow-up is graded.
+async function answerAndGrade(userId, { first, q }, reference, mode, rewrite, how) {
   try {
-    const chunks = await searchRelevantChunks(q, userId, TOP_K, { mode, rewrite });
-    const { content: answer } = await completeChat(buildMessages(q, chunks));
-    const verdict = await grade({ q, notes: chunks.map((c) => c.content), reference, answer });
+    let history = [];
+    if (first) {
+      const firstChunks = await searchRelevantChunks(first, userId, TOP_K, { mode, rewrite });
+      const { content: firstAnswer } = await completeChat(buildMessages(first, firstChunks));
+      history = [{ role: 'user', content: first }, { role: 'assistant', content: firstAnswer }];
+    }
+    const chunks = await searchRelevantChunks(await searchTextFor(q, history, how), userId, TOP_K, { mode, rewrite });
+    const { content: answer } = await completeChat(buildMessages(q, chunks, history));
+    const asked = first ? `${q}\n(A follow-up; the student first asked: ${first})` : q;
+    const verdict = await grade({ q: asked, notes: chunks.map((c) => c.content), reference, answer });
     return { q, reference, answer, ...verdict };
   } catch (error) {
     return { q, reference, error: error.message };
@@ -77,10 +86,10 @@ async function mapLimit(items, limit, fn) {
   return out;
 }
 
-export async function evalAnswers(userId, inScope, outOfScope, mode = 'rerank', rewrite = false) {
+export async function evalAnswers(userId, inScope, outOfScope, mode = 'rerank', rewrite = false, how = 'off') {
   // The reference for a course question is the passage that answers it, quoted from the corpus.
-  const courseAll = await mapLimit(inScope, CONCURRENCY, (item) => answerAndGrade(userId, item.q, item.evidence, mode, rewrite));
-  const offTopicAll = await mapLimit(outOfScope, CONCURRENCY, (q) => answerAndGrade(userId, q, 'NOT IN MATERIALS', mode, rewrite));
+  const courseAll = await mapLimit(inScope, CONCURRENCY, (item) => answerAndGrade(userId, item, item.evidence, mode, rewrite, how));
+  const offTopicAll = await mapLimit(outOfScope, CONCURRENCY, (item) => answerAndGrade(userId, item, 'NOT IN MATERIALS', mode, rewrite, how));
   const failed = [...courseAll, ...offTopicAll].filter((r) => r.error);
   const course = courseAll.filter((r) => !r.error);
   const offTopic = offTopicAll.filter((r) => !r.error);
