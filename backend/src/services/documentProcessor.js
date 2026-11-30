@@ -5,6 +5,7 @@ import JSZip from 'jszip';
 import { PDFParse } from 'pdf-parse';
 import pool from '../config/database.js';
 import { createEmbedding } from './embeddingService.js';
+import { rerankScores } from './rerankService.js';
 
 const XML_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
 
@@ -130,12 +131,16 @@ export async function processDocument(documentId, filePath, userId, { chunkSize 
 // (Postgres full-text, English stemming) finds exact terms the embedding misses, such as
 // "extension" or "roommate". Each side ranks its top CANDIDATES, and reciprocal rank fusion
 // (score = sum of 1 / (60 + rank)) merges the two lists without tuning score scales.
+// mode 'rerank' reorders the fused top RERANK_CANDIDATES with a cross-encoder (rerankService.js).
 // mode 'vector' is the old vector-only search, kept for the eval's before/after comparison.
 const CANDIDATES = 20;
 const RRF_K = 60;
+// The cross-encoder costs about 9 ms per passage on a laptop CPU; 10 kept every eval hit, 5 lost one.
+const RERANK_CANDIDATES = 10;
 
-// timings, if given, receives embedMs and searchMs.
-export async function searchRelevantChunks(query, userId, limit = 5, { mode = 'hybrid', timings } = {}) {
+// timings, if given, receives embedMs and searchMs (and rerankMs in rerank mode).
+// RETRIEVAL_MODE picks the default: rerank (unset), hybrid or vector.
+export async function searchRelevantChunks(query, userId, limit = 5, { mode = process.env.RETRIEVAL_MODE || 'rerank', timings } = {}) {
   try {
     const t0 = performance.now();
     const queryEmbedding = JSON.stringify(await createEmbedding(query));
@@ -187,9 +192,24 @@ export async function searchRelevantChunks(query, userId, limit = 5, { mode = 'h
        FROM fused JOIN document_chunks c USING (id)
        ORDER BY fused.score DESC, c.id
        LIMIT $3`,
-      [queryEmbedding, userId, limit, query, CANDIDATES, RRF_K]
+      [queryEmbedding, userId, mode === 'rerank' ? RERANK_CANDIDATES : limit, query, CANDIDATES, RRF_K]
     );
-    return done(result.rows);
+    if (mode !== 'rerank') return done(result.rows);
+
+    const rows = done(result.rows);
+    const t2 = performance.now();
+    let scores;
+    try {
+      scores = await rerankScores(query, rows.map((r) => r.content));
+    } catch (error) {
+      console.error('Rerank failed, using hybrid order:', error);
+      return rows.slice(0, limit);
+    }
+    if (timings) timings.rerankMs = performance.now() - t2;
+    return rows
+      .map((row, i) => ({ ...row, rerankScore: scores[i] }))
+      .sort((a, b) => b.rerankScore - a.rerankScore)
+      .slice(0, limit);
   } catch (error) {
     console.error('Error searching chunks:', error);
     return [];

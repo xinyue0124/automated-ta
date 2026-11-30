@@ -210,7 +210,7 @@ Open your browser and navigate to:
 - **chat_messages** - Individual messages
 
 ### Vector Search
-Hybrid search over a user's chunks: pgvector cosine similarity plus Postgres full-text search, merged with reciprocal rank fusion.
+Hybrid search over a user's chunks: pgvector cosine similarity plus Postgres full-text search, merged with reciprocal rank fusion; a local cross-encoder then reorders the top 10.
 
 ## Development
 
@@ -264,11 +264,11 @@ Results (Nov 2026, chunks of 1000/200 characters, top 3 sent to the model; answe
 
 | Metric | Result |
 |---|---|
-| Retrieval hit@3 / hit@1 / MRR (hybrid search) | 97% / 70% / 0.828 (vector only: 87% / 73% / 0.826) |
+| Retrieval hit@3 / hit@1 / MRR (hybrid + reranker) | 100% / 80% / 0.900 (hybrid: 97% / 70% / 0.828; vector only: 87% / 73% / 0.826) |
 | Off-topic questions below similarity threshold 0.22 | 100% (and 3% of course questions) |
-| Answer groundedness (0–2 rubric, as %) | 98–100% (83–85% before the notes-only prompt) |
+| Answer groundedness (0–2 rubric, as %) | 100% (83–85% before the notes-only prompt) |
 | Off-topic refusal rate | 100% (60–80% before the notes-only prompt) |
-| Course questions answered and correct | 26–28 of 30 (25 with vector-only search, 26–27 with the first prompt) |
+| Course questions answered and correct | 27–30 of 30 with the reranker (26–28 hybrid, 25 vector only, 26–27 with the first prompt) |
 
 Without `OPENAI_API_KEY`, embeddings come from a local model (all-MiniLM-L6-v2), downloaded into `backend/models/` on first use. A database must use one embedding provider throughout.
 
@@ -305,13 +305,25 @@ Streaming (`POST /api/chat/sessions/:id/messages/stream`, used by the chat page)
 | 10 | 1.11 s / 1.81 s | **0.81 s / 1.08 s** | 1.16 s / 1.48 s |
 | 50 | 1.25 s / 1.71 s | **1.13 s / 1.27 s** | 1.46 s / 1.75 s |
 
+The tables above used hybrid search. The reranker (now the default) adds CPU work per question. Same setup, streamed, 40 requests per level, both modes run back to back (DeepSeek was slower that hour than in the tables above):
+
+| Concurrent | First text p50 / p95, hybrid | First text p50 / p95, reranked | Rerank time |
+|---|---|---|---|
+| 1 | 0.94 s / 1.96 s | 1.02 s / 1.63 s | 108 ms |
+| 10 | 0.85 s / 1.45 s | 1.14 s / 1.62 s | 282 ms |
+| 20 | 0.73 s / 1.01 s | 1.51 s / 2.53 s | 766 ms |
+
+Without the model, this Mac reranks about 10–12 questions per second (p95 4.3 s at 50 concurrent, against 117 ms for hybrid search).
+
 Findings:
 
-1. **The model is almost all of the latency and all of the cost.** Retrieval takes 5–25 ms of a 1.2–1.4 s answer, so speeding up search would not change what students feel; streaming the answer, a faster model, or a shorter prompt would. The prompt is about 736 tokens, mostly the 3 retrieved notes, so the notes' length sets the cost.
+1. **The model is almost all of the latency and all of the cost.** Hybrid retrieval takes 5–25 ms of a 1.2–1.4 s answer, so speeding up search would not change what students feel; streaming the answer, a faster model, or a shorter prompt would. The prompt is about 736 tokens, mostly the 3 retrieved notes, so the notes' length sets the cost.
 2. **Streaming saves about 0.3 s, not more, because the answers are short.** Students see the first words at p50 0.76 s instead of the full answer at 1.07 s (1 user). Answers average about 50 tokens, so most of the wait is the model's time to its first token, about 0.75 s, which streaming cannot remove. Longer answers would gain more.
-3. **Latency stays flat from 1 to 50 concurrent students.** p95 stays between 1.57 and 1.76 s with no errors, because each request mostly waits on the model API.
+3. **With hybrid search, latency stays flat from 1 to 50 concurrent students.** p95 stays between 1.57 and 1.76 s with no errors, because each request mostly waits on the model API.
 4. **Without the model, a small CI machine serves about 140 requests per second**, and past 10 concurrent requests extra load turns into queueing (p95 759 ms at 50). Where that queue forms (the 10-connection Postgres pool, or the embedding model on the CPU) is not measured yet.
-5. **The question was sent to the model twice.** The route saved the question and then loaded the session history, which already contained it. Fixed: prompt tokens 747 → 736 per answer.
+5. **The reranker trades load capacity for accuracy.** It adds about 0.1 s for one student and about 0.3 s at 10 at once, and caps one server at about 10 reranks per second on this laptop; past that, questions queue. Run in the main thread, it also stalled every other request (embedding time rose from 3 ms to 166 ms at 50 concurrent); in 2 worker threads, embedding and search stay under 10 ms. For one course the accuracy is worth it; `RETRIEVAL_MODE=hybrid` turns it off, and more CPUs or a separate rerank service would scale it.
+6. **A model call had no real time limit.** One streamed answer stalled for about 15 minutes during a load test: the SDK's default is a 10-minute timeout with 2 retries. Model calls are now capped at 30 seconds (`MODEL_TIMEOUT_MS`), and the student gets an error message instead of a stuck spinner.
+7. **The question was sent to the model twice.** The route saved the question and then loaded the session history, which already contained it. Fixed: prompt tokens 747 → 736 per answer.
 
 ### Building for Production
 

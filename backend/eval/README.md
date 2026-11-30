@@ -15,7 +15,7 @@ With `OPENAI_API_KEY` set, the same command also scores answers (see below); wit
 OPENAI_API_KEY=... OPENAI_BASE_URL=https://api.deepseek.com AI_MODEL=deepseek-chat npm run eval
 ```
 
-Options: `--retrieval hybrid|vector` (default hybrid; vector is the old vector-only search), `--retrieval-only` (no model calls), `--chunk-size`, `--overlap`, `--threshold`, `--force-index` (disable sequential scans, as Postgres does on large tables), `--tenants N` (add N other users with similar material), `--json out.json`.
+Options: `--retrieval rerank|hybrid|vector` (default `RETRIEVAL_MODE`, else rerank), `--retrieval-only` (no model calls), `--chunk-size`, `--overlap`, `--threshold`, `--force-index` (disable sequential scans, as Postgres does on large tables), `--tenants N` (add N other users with similar material), `--json out.json`.
 
 The first run downloads the embedding model (about 90 MB) into `backend/models/`. CI runs the eval on every push and fails if hit@3 drops below 80%.
 
@@ -52,10 +52,18 @@ Findings:
 | Retrieval | hit@1 | hit@3 | hit@5 | MRR | Median search |
 |---|---|---|---|---|---|
 | Vector only | 73% | 87% | 100% | 0.826 | 3–4 ms |
-| **Hybrid (current)** | 70% | **97%** | 97% | 0.828 | 3–4 ms |
+| Hybrid | 70% | 97% | 97% | 0.828 | 3–4 ms |
+| **Hybrid + reranker, top 10 (current)** | **80%** | **100%** | 100% | **0.900** | 92–98 ms |
+| Hybrid + reranker, top 5 | 80% | 97% | 97% | 0.883 | 45 ms |
 
 Exact words that the embedding missed, "extension" and "roommate(s)", now reach the top 3, and so does "What if I spell someone's name wrong?" (its passage says "misspelled name"). The cost is small but real: one question drops from 1st place, and "Am I allowed to use ChatGPT?" falls out of the top 5 (it was 5th), because no word in it appears in its passage ("AI tools"). With 50 other tenants and the vector plan forced, scores are the same.
 
+
+### Reranker
+
+`mode 'rerank'` (the default) passes the hybrid search's top 10 to a cross-encoder, `ms-marco-MiniLM-L-6-v2`, run locally like the embedding model. A cross-encoder reads the question and the passage together, so it judges whether the passage answers the question instead of comparing two separate vectors. It found the last miss, "Am I allowed to use ChatGPT?", whose passage says "AI tools", and raised hit@1 from 70% to 80%. Scores are the same with 50 other tenants. Reranking only the top 5 saves half the time but loses that miss again. The 8-bit version of the model scored the same and was not faster on an Apple laptop CPU, so the full-precision model stays.
+
+The cost is CPU: about 9 ms per passage. It runs in worker threads (`RERANK_WORKERS`, default 2) so it does not block the server's event loop; see the load test in the main README. `RETRIEVAL_MODE=hybrid` turns it off. If reranking fails, search falls back to the hybrid order.
 ## Answer quality
 
 `answers.js` sends each of the 40 questions through the app's own prompt (`buildMessages` in `aiService.js`, top 3 retrieved notes, temperature 0.7), then a judge model (`JUDGE_MODEL`, default the same model, temperature 0) grades the answer against the notes it was given and the reference passage from `questions.json`:
@@ -70,19 +78,19 @@ CI runs this part only if the repository has an `OPENAI_API_KEY` secret (plus op
 
 The first prompt asked the model to "use the notes as context". The notes-only prompt says to answer only from the notes, name the note used, and say the notes don't cover a question instead of answering from general knowledge. Same questions and judge throughout.
 
-| Metric (range over 3 runs) | Old prompt, vector | Notes-only, vector | **Notes-only, hybrid (current)** |
-|---|---|---|---|
-| Groundedness, course questions (mean of 0–2, as %) | 83–85% | 98–100% | 98–100% |
-| Course answers fully grounded (score 2) | 70–73% | 97–100% | 97–100% |
-| Off-topic: says the notes don't cover it | 60–80% | 100% | 100% |
-| Off-topic: no outside knowledge at all | 30–60% | 100% | 100% |
-| Course questions answered and correct | 26–27 of 30 | 25 of 30 | **26–28 of 30** |
-| Course answers confidently wrong | 2–3 | 1–2 | 0–1 |
-| Course questions refused | 1–2 | 3–4 | 2–3 |
+| Metric (range over 3 runs) | Old prompt, vector | Notes-only, vector | Notes-only, hybrid | **Notes-only, reranked (current)** |
+|---|---|---|---|---|
+| Groundedness, course questions (mean of 0–2, as %) | 83–85% | 98–100% | 98–100% | 100% |
+| Course answers fully grounded (score 2) | 70–73% | 97–100% | 97–100% | 100% |
+| Off-topic: says the notes don't cover it | 60–80% | 100% | 100% | 100% |
+| Off-topic: no outside knowledge at all | 30–60% | 100% | 100% | 100% |
+| Course questions answered and correct | 26–27 of 30 | 25 of 30 | 26–28 of 30 | **27–30 of 30** (30, 27, 30) |
+| Course answers confidently wrong | 2–3 | 1–2 | 0–1 | 0–1 |
+| Course questions refused | 1–2 | 3–4 | 2–3 | 0–2 |
 
 Findings:
 
 1. **Every wrong answer traced to retrieval.** With vector search, each incorrect course answer was a question whose answer passage ranked 4th or 5th, outside the 3 notes the model sees. The old prompt filled the gap from general knowledge ("Can I interview my roommate?" got "yes"; the syllabus forbids it). The notes-only prompt refused instead. Hybrid search put those passages in the top 3, and the refusals became correct answers.
 2. **The notes-only prompt is sometimes too literal.** With hybrid search, "What is a kicker?" was refused in all 3 runs although its passage ranked 1st: the model quoted the definition and then said the notes "do not define the term". "Can I fix the grammar inside a direct quote?" was refused the same way once. It also once answered "Yes, AP style does not use the Oxford comma". These are prompt and model errors, not retrieval errors.
-3. **"ChatGPT" vs "AI tools" is still a miss.** Neither search finds it; query rewriting or a reranker is the next thing to try.
+3. **The reranker closed the last retrieval gap.** With every answer passage in the top 3, two of three runs answered all 30 course questions correctly. The misses left in the other run are the over-literal refusal ("kicker", plus "Can I use a press release as a source?") and the Oxford comma slip, which are prompt and model errors.
 4. **The judge is lenient.** It marks an honest "not covered" as correct when it does not contradict the reference, and "your notes don't cover this, but here is the answer" as a refusal. The "answered and correct" and "no outside knowledge" rows correct for this; read the flagged answers each run prints.

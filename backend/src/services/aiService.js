@@ -9,8 +9,12 @@ dotenv.config();
 // Any OpenAI-compatible API: set OPENAI_BASE_URL (read by the SDK) and AI_MODEL, e.g. DeepSeek.
 export const AI_MODEL = process.env.AI_MODEL || 'gpt-4';
 
+// A model call that takes longer than this is cut off: the SDK's default is 10 minutes plus
+// 2 retries, and a load test caught one stalled stream that held a student's request for 15.
+const MODEL_TIMEOUT_MS = Number(process.env.MODEL_TIMEOUT_MS || 30000);
+
 const openai = process.env.OPENAI_API_KEY
-  ? new OpenAI({ apiKey: process.env.OPENAI_API_KEY })
+  ? new OpenAI({ apiKey: process.env.OPENAI_API_KEY, timeout: MODEL_TIMEOUT_MS, maxRetries: 1 })
   : null;
 
 function formatContext(relevantChunks) {
@@ -62,7 +66,10 @@ export async function streamChat(messages, onDelta, signal) {
     max_tokens: 500,
     stream: true,
     stream_options: { include_usage: true } // the last chunk carries token usage
-  }, { signal });
+  }, {
+    // Also cap the whole stream, in case it stalls after it has started.
+    signal: AbortSignal.any([AbortSignal.timeout(MODEL_TIMEOUT_MS), ...(signal ? [signal] : [])])
+  });
   let content = '';
   let usage;
   let model;

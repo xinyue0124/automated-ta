@@ -143,6 +143,7 @@ try {
       ...(opts.stream && { 'first text p50': Math.round(pct(firstText, 50)), 'first text p95': Math.round(pct(firstText, 95)) }),
       'embed ms': Math.round(mean(field('embedMs'))),
       'search ms': Math.round(mean(field('searchMs'))),
+      'rerank ms': fmt(mean(field('rerankMs'))),
       'llm ms': fmt(mean(field('llmMs'))),
       'prompt tok': fmt(mean(field('promptTokens'))),
       'output tok': fmt(mean(field('completionTokens'))),

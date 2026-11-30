@@ -29,7 +29,7 @@ const { values: opts } = parseArgs({
     tenants: { type: 'string', default: '0' },
     json: { type: 'string' },
     'retrieval-only': { type: 'boolean', default: false },
-    retrieval: { type: 'string', default: 'hybrid' } // or 'vector'
+    retrieval: { type: 'string', default: process.env.RETRIEVAL_MODE || 'rerank' } // or 'hybrid', 'vector'
   }
 });
 const chunkSize = Number(opts['chunk-size']);
