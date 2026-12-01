@@ -167,7 +167,7 @@ async function hybridSearch(text, embedding, userId, n) {
        FROM (SELECT * FROM vec UNION ALL SELECT * FROM kw) ranked
        GROUP BY id
      )
-     SELECT c.id, c.content, 1 - (c.embedding <=> $1::vector) AS similarity
+     SELECT c.id, c.document_id, c.content, 1 - (c.embedding <=> $1::vector) AS similarity
      FROM fused JOIN document_chunks c USING (id)
      ORDER BY fused.score DESC, c.id
      LIMIT $3`,
@@ -196,7 +196,7 @@ export async function searchRelevantChunks(query, userId, limit = 5, {
 
     if (mode === 'vector') {
       const result = await pool.query(
-        `SELECT content, 1 - (embedding <=> $1::vector) AS similarity
+        `SELECT id, document_id, content, 1 - (embedding <=> $1::vector) AS similarity
          FROM document_chunks
          WHERE user_id = $2
          ORDER BY embedding <=> $1::vector

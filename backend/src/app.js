@@ -6,6 +6,7 @@ import authRoutes from './routes/auth.js';
 import fileRoutes from './routes/files.js';
 import chatRoutes from './routes/chat.js';
 import userRoutes from './routes/user.js';
+import searchRoutes from './routes/search.js';
 
 // Builds the Express app without starting a server, so tests can drive it directly.
 export function createApp({ authRateLimitMax = 20 } = {}) {
@@ -36,6 +37,7 @@ export function createApp({ authRateLimitMax = 20 } = {}) {
   app.use('/api/files', fileRoutes);
   app.use('/api/chat', chatRoutes);
   app.use('/api/user', userRoutes);
+  app.use('/api/search', searchRoutes);
 
   app.get('/api/health', (req, res) => {
     res.json({ status: 'ok', timestamp: new Date().toISOString() });

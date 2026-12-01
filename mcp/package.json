@@ -1,0 +1,20 @@
+{
+  "name": "automated-ta-mcp",
+  "version": "1.0.0",
+  "description": "MCP server that lets AI assistants search a student's Automated TA notes and ask the TA",
+  "type": "module",
+  "bin": {
+    "automated-ta-mcp": "src/index.js"
+  },
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.6.7"
+  }
+}

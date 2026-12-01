@@ -21,6 +21,9 @@ An intelligent teaching assistant that provides personalized help based on stude
 - Multiple chat sessions
 - Real-time message history
 
+🔌 **MCP server**
+- AI assistants such as Claude Desktop, Claude Code or Cursor can search a student's notes and ask the TA through the [Model Context Protocol](https://modelcontextprotocol.io) (see [mcp/README.md](mcp/README.md))
+
 🎨 **Beautiful UI**
 - Modern, responsive design with Tailwind CSS
 - Smooth animations and transitions
@@ -186,6 +189,7 @@ Open your browser and navigate to:
 ### Files
 - `POST /api/files/upload` - Upload document
 - `GET /api/files` - Get user's documents
+- `GET /api/search?q=...&limit=5` - Search the user's notes (same retrieval as the chat, no model call), with each passage's file name
 - `DELETE /api/files/:id` - Delete document
 
 ### Chat
@@ -229,6 +233,7 @@ automated_TA/
 │   │   └── init.sql        # Database schema
 │   ├── Dockerfile
 │   └── package.json
+├── mcp/                    # MCP server (stdio) over the backend API
 ├── frontend/
 │   ├── src/
 │   │   ├── components/     # React components
@@ -254,7 +259,7 @@ cd backend
 DATABASE_URL=postgresql://postgres:postgres@localhost:5432/automated_ta npm test
 ```
 
-GitHub Actions runs the same tests against a pgvector service container on every push, then builds the backend Docker image.
+GitHub Actions runs the same tests against a pgvector service container on every push, then the MCP server tests (`mcp/`, an MCP client driving the server against the live backend), then builds the backend Docker image.
 
 ### Eval
 

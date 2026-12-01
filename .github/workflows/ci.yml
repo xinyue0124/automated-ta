@@ -33,9 +33,14 @@ jobs:
         with:
           node-version: 20
           cache: npm
-          cache-dependency-path: backend/package-lock.json
+          cache-dependency-path: |
+            backend/package-lock.json
+            mcp/package-lock.json
       - run: npm ci
       - run: npm test
+      - name: MCP server tests (against the backend above)
+        working-directory: mcp
+        run: npm ci && npm test
 
   eval:
     runs-on: ubuntu-latest

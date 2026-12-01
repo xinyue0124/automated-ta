@@ -186,3 +186,34 @@ test('sign-in is rate limited per IP', async () => {
   for (let i = 0; i < 3; i++) assert.equal((await attempt()).status, 401);
   assert.equal((await attempt()).status, 429);
 });
+
+test("search returns the user's own passages with file names, and validates input", async () => {
+  const alice = await signUp('search-alice');
+  const bob = await signUp('search-bob');
+  const upload = await request(app)
+    .post('/api/files/upload')
+    .set('Authorization', `Bearer ${alice}`)
+    .attach('file', Buffer.from('Office hours are on Tuesday in Mudd 3514.'), 'hours.md');
+  assert.equal(upload.status, 201);
+  const id = upload.body.document.id;
+  for (let i = 0; i < 100; i++) {
+    const list = await request(app).get('/api/files').set('Authorization', `Bearer ${alice}`);
+    if (list.body.documents.find((d) => d.id === id)?.processed) break;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+
+  const mine = await request(app).get('/api/search').query({ q: 'office hours' }).set('Authorization', `Bearer ${alice}`);
+  assert.equal(mine.status, 200);
+  assert.equal(mine.body.results[0].filename, 'hours.md');
+  assert.match(mine.body.results[0].content, /Mudd 3514/);
+
+  const theirs = await request(app).get('/api/search').query({ q: 'office hours' }).set('Authorization', `Bearer ${bob}`);
+  assert.deepEqual(theirs.body.results, []);
+
+  const empty = await request(app).get('/api/search').query({ q: ' ' }).set('Authorization', `Bearer ${alice}`);
+  assert.equal(empty.status, 400);
+  const tooMany = await request(app).get('/api/search').query({ q: 'hours', limit: 11 }).set('Authorization', `Bearer ${alice}`);
+  assert.equal(tooMany.status, 400);
+  const noToken = await request(app).get('/api/search').query({ q: 'hours' });
+  assert.equal(noToken.status, 401);
+});
